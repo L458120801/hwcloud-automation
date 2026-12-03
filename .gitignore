@@ -1,0 +1,85 @@
+# 编译产物
+/go/hwcloud
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# 敏感信息 - 账号和会话数据
+accounts/
+state/
+*.json
+!go.sum
+!package.json
+!go/go.mod
+cookies.json
+meta.json
+fp_cache.txt
+hwmeta_cache.txt
+hwid_cas_sid.txt
+
+# SSH密钥和凭证
+ssh_key_*.txt
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# 日志文件
+logs/
+*.log
+
+# 浏览器相关
+browsers/
+playwright-driver/
+_cdp_profiles/
+browser_profile/
+gitcode_profile/
+gitcode_state.json
+
+# 临时文件
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+
+# 数据文件
+data/
+*.db
+*.sqlite
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Docker
+.dockerignore
+
+# 其他
+*.zip
+work_upload.zip
+
+# Camoufox
+camoufox/
+
+# 探测文件
+_probe/
+
+# 备份文件
+*.bak.*
