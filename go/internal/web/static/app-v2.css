@@ -337,7 +337,7 @@ body {
   background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  padding: var(--space-5);
+  padding: var(--space-6);
   transition: all var(--transition-base);
   position: relative;
   overflow: hidden;
@@ -374,7 +374,7 @@ body {
 .account-avatar {
   width: 48px;
   height: 48px;
-  border-radius: var(--radius-lg);
+  border-radius: 50%;
   background: linear-gradient(135deg, var(--color-primary), var(--color-info));
   display: flex;
   align-items: center;
@@ -439,12 +439,13 @@ body {
 }
 
 .account-stats {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: var(--space-4);
   margin-bottom: var(--space-4);
-  padding: var(--space-4);
-  background: var(--color-surface);
-  border-radius: var(--radius-md);
+  padding: var(--space-5);
+  background: var(--color-bg);
+  border-radius: var(--radius-lg);
 }
 
 .account-stat {
@@ -453,11 +454,12 @@ body {
 }
 
 .account-stat-value {
-  font-size: var(--font-size-xl);
+  font-size: 28px;
   font-weight: 700;
   color: var(--color-primary);
   display: block;
   margin-bottom: var(--space-1);
+  line-height: 1.2;
 }
 
 .account-stat-label {
@@ -485,10 +487,10 @@ body {
   background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  padding: var(--space-5);
+  padding: var(--space-6);
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-5);
   transition: all var(--transition-base);
   position: relative;
   overflow: hidden;
@@ -522,13 +524,13 @@ body {
 }
 
 .schedule-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: var(--radius-lg);
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-xl);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-size-2xl);
+  font-size: 28px;
   flex-shrink: 0;
 }
 
