@@ -1,0 +1,393 @@
+# hwcloud-console 快速部署指南
+
+## 📋 系统要求
+
+### 最低配置
+- **操作系统**: Ubuntu 20.04+ / Debian 11+ / CentOS 8+ / Rocky Linux 8+
+- **CPU**: 2 核心
+- **内存**: 2 GB
+- **磁盘**: 5 GB 可用空间
+- **网络**: 能够访问外网（下载依赖）
+
+### 推荐配置
+- **CPU**: 4 核心或更多
+- **内存**: 4 GB 或更多
+- **磁盘**: 10 GB 或更多
+
+### 端口需求
+- **8899**: Web 控制台（必需）
+- **5901**: VNC 服务器（可选，用于手动处理验证码）
+
+## 🚀 一键安装
+
+### 方法一：使用 curl
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh | sudo bash
+```
+
+### 方法二：使用 wget
+
+```bash
+wget -qO- https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh | sudo bash
+```
+
+### 方法三：手动下载执行
+
+```bash
+# 下载脚本
+wget https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh
+
+# 添加执行权限
+chmod +x install.sh
+
+# 执行安装
+sudo ./install.sh
+```
+
+## 📦 自动安装的组件
+
+安装脚本会自动安装以下所有组件：
+
+### 1. 编程语言和运行时
+- **Go 1.22.0**: 用于编译主程序
+- **Node.js 20**: 用于某些辅助脚本
+- **Python 3**: 用于浏览器自动化
+
+### 2. 浏览器和自动化工具
+- **Playwright**: 浏览器自动化框架
+- **Chromium**: 无头浏览器
+- **Camoufox**: 浏览器指纹伪装工具
+- **Xvfb**: 虚拟显示服务器（无桌面环境运行浏览器）
+- **x11vnc**: VNC 服务器（远程查看浏览器画面）
+
+### 3. 系统服务
+安装脚本会自动配置以下 systemd 服务：
+
+- `hwcloud-xvfb.service` - 虚拟显示
+- `hwcloud-vnc.service` - VNC 远程访问
+- `hwcloud-camoufox.service` - 浏览器服务
+- `hwcloud-console.service` - 主控制台服务
+
+所有服务都配置为**开机自启动**。
+
+### 4. 中文字体
+- 文泉驿正黑字体
+- Noto CJK 字体
+
+确保浏览器能够正确显示中文界面。
+
+## ⏱️ 安装时间
+
+根据网络速度和服务器性能，完整安装大约需要：
+- **快速网络**: 5-10 分钟
+- **一般网络**: 10-20 分钟
+- **较慢网络**: 20-30 分钟
+
+主要时间消耗在下载 Chromium 浏览器（约 300MB）。
+
+## 🎯 安装后的第一步
+
+### 1. 访问 Web 控制台
+
+安装完成后，在浏览器中访问：
+
+```
+http://你的服务器IP:8899
+```
+
+**重要**: 首次访问请使用 `Ctrl+Shift+R` 强制刷新浏览器。
+
+### 2. 创建管理员账号
+
+首次访问会要求设置管理员账号：
+- 用户名：至少 3 位
+- 密码：至少 6 位
+
+### 3. 添加华为云账号
+
+登录后点击「添加账号」：
+- 输入华为云账号（手机号）
+- 输入密码
+- 完成设备信任验证
+
+### 4. 配置定时任务（可选）
+
+在「定时任务」页面：
+- 点击「新增调度」
+- 选择任务类型（每日/每周/每月）
+- 设置执行时间和账号
+
+## 🛠️ 服务管理
+
+### 查看所有服务状态
+
+```bash
+systemctl status hwcloud-*
+```
+
+### 查看主服务状态
+
+```bash
+systemctl status hwcloud-console
+```
+
+### 重启主服务
+
+```bash
+sudo systemctl restart hwcloud-console
+```
+
+### 查看服务日志
+
+```bash
+# 实时查看日志
+tail -f /opt/hwcloud-demo/logs/service.log
+
+# 查看最近100行日志
+tail -n 100 /opt/hwcloud-demo/logs/service.log
+
+# 使用 journalctl 查看
+journalctl -u hwcloud-console -f
+```
+
+### 停止/启动服务
+
+```bash
+# 停止所有服务
+sudo systemctl stop hwcloud-console hwcloud-camoufox hwcloud-vnc hwcloud-xvfb
+
+# 启动所有服务
+sudo systemctl start hwcloud-xvfb hwcloud-vnc hwcloud-camoufox hwcloud-console
+```
+
+## 📂 重要目录说明
+
+```
+/opt/hwcloud-demo/
+├── go/                     # Go 源代码
+│   └── bin/
+│       └── hwcloud         # 主程序二进制文件
+├── accounts/               # 账号数据（包含 cookies）
+├── state/                  # 程序状态数据
+│   ├── panel_users.json   # 面板用户信息
+│   └── scheduler_v2_config.json  # 定时任务配置
+├── logs/                   # 日志目录
+│   ├── service.log        # 主服务日志
+│   ├── daily.log          # 日常任务日志
+│   ├── weekly.log         # 周常任务日志
+│   └── camoufox.log       # 浏览器服务日志
+├── browsers/              # Playwright 浏览器
+├── playwright-driver/     # Playwright 驱动
+└── venv/                  # Python 虚拟环境
+```
+
+## 🔧 常见问题
+
+### 1. 安装失败：内存不足
+
+**症状**: 编译或安装浏览器时失败
+
+**解决方案**:
+```bash
+# 创建 swap 空间（如果内存小于 2GB）
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+### 2. 端口被占用
+
+**症状**: 服务启动失败，提示端口 8899 被占用
+
+**解决方案**:
+```bash
+# 查看占用端口的进程
+sudo lsof -i :8899
+
+# 修改服务端口（编辑服务文件）
+sudo systemctl edit hwcloud-console --full
+# 修改 --addr 参数为其他端口，如 :9000
+```
+
+### 3. 浏览器启动失败
+
+**症状**: 日志显示浏览器无法启动
+
+**解决方案**:
+```bash
+# 检查 Xvfb 服务
+sudo systemctl status hwcloud-xvfb
+
+# 重新安装浏览器依赖
+source /opt/hwcloud-demo/venv/bin/activate
+playwright install-deps chromium
+```
+
+### 4. VNC 无法连接
+
+**症状**: VNC 客户端无法连接到服务器
+
+**解决方案**:
+```bash
+# 检查 VNC 服务状态
+sudo systemctl status hwcloud-vnc
+
+# 检查防火墙
+sudo ufw status  # Ubuntu/Debian
+sudo firewall-cmd --list-ports  # CentOS/Rocky
+
+# 开放 VNC 端口
+sudo ufw allow 5901/tcp
+# 或
+sudo firewall-cmd --permanent --add-port=5901/tcp
+sudo firewall-cmd --reload
+```
+
+### 5. 验证码无法自动通过
+
+**症状**: 登录时卡在滑块验证码
+
+**解决方案**:
+1. 使用 VNC 查看器连接到 `服务器IP:5901`
+2. 密码: `hwcloud`
+3. 在 VNC 窗口中手动完成滑块验证
+4. 或者在 Web 控制台点击「手动登录」按钮
+
+## 🔄 更新程序
+
+### 自动更新（推荐）
+
+```bash
+cd /opt/hwcloud-demo
+git pull origin main
+cd go
+/usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /opt/hwcloud-demo/go/bin/hwcloud ./cmd/hwcloud
+sudo systemctl restart hwcloud-console
+```
+
+### 使用更新脚本
+
+如果项目提供了更新脚本：
+
+```bash
+cd /opt/hwcloud-demo
+bash update.sh
+```
+
+## 🗑️ 卸载
+
+### 完全卸载
+
+```bash
+# 停止并禁用所有服务
+sudo systemctl stop hwcloud-console hwcloud-camoufox hwcloud-vnc hwcloud-xvfb
+sudo systemctl disable hwcloud-console hwcloud-camoufox hwcloud-vnc hwcloud-xvfb
+
+# 删除服务文件
+sudo rm /etc/systemd/system/hwcloud-*.service
+sudo systemctl daemon-reload
+
+# 删除程序目录（会删除所有数据！）
+sudo rm -rf /opt/hwcloud-demo
+
+# 可选：删除 Go 和 Node.js（如果不需要）
+# sudo rm -rf /usr/local/go
+# sudo apt remove nodejs  # Ubuntu/Debian
+# sudo yum remove nodejs  # CentOS/Rocky
+```
+
+### 保留数据的卸载
+
+如果希望保留账号数据和配置：
+
+```bash
+# 备份数据
+sudo cp -r /opt/hwcloud-demo/accounts /backup/
+sudo cp -r /opt/hwcloud-demo/state /backup/
+
+# 然后执行完全卸载
+
+# 重新安装后恢复数据
+sudo cp -r /backup/accounts /opt/hwcloud-demo/
+sudo cp -r /backup/state /opt/hwcloud-demo/
+sudo systemctl restart hwcloud-console
+```
+
+## 🔒 安全建议
+
+### 1. 修改默认端口
+
+```bash
+sudo systemctl edit hwcloud-console --full
+# 修改 --addr :8899 为 --addr :端口号
+sudo systemctl restart hwcloud-console
+```
+
+### 2. 配置防火墙
+
+```bash
+# 仅允许特定 IP 访问（Ubuntu/Debian）
+sudo ufw allow from 你的IP地址 to any port 8899
+
+# 或使用 iptables
+sudo iptables -A INPUT -p tcp -s 你的IP地址 --dport 8899 -j ACCEPT
+sudo iptables -A INPUT -p tcp --dport 8899 -j DROP
+```
+
+### 3. 使用反向代理
+
+推荐使用 Nginx 或 Caddy 作为反向代理，启用 HTTPS：
+
+```nginx
+# /etc/nginx/sites-available/hwcloud
+server {
+    listen 443 ssl http2;
+    server_name your-domain.com;
+
+    ssl_certificate /path/to/cert.pem;
+    ssl_certificate_key /path/to/key.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8899;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+```
+
+### 4. 定期备份
+
+```bash
+# 创建备份脚本
+cat > /root/backup-hwcloud.sh << 'EOF'
+#!/bin/bash
+DATE=$(date +%Y%m%d_%H%M%S)
+tar -czf /backup/hwcloud-$DATE.tar.gz \
+    /opt/hwcloud-demo/accounts \
+    /opt/hwcloud-demo/state
+# 保留最近7天的备份
+find /backup -name "hwcloud-*.tar.gz" -mtime +7 -delete
+EOF
+
+chmod +x /root/backup-hwcloud.sh
+
+# 添加到 crontab（每天凌晨2点备份）
+echo "0 2 * * * /root/backup-hwcloud.sh" | crontab -
+```
+
+## 📞 获取帮助
+
+- **GitHub Issues**: https://github.com/qiandali1999/hwcloud-automation/issues
+- **文档**: https://github.com/qiandali1999/hwcloud-automation
+- **更新日志**: 查看 `UI-UPDATE.md`
+
+## 📄 许可证
+
+本项目遵循项目仓库中的开源许可证。
+
+---
+
+**祝使用愉快！如有问题欢迎提交 Issue。**

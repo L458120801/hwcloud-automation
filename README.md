@@ -2,6 +2,33 @@
 
 华为云开发者成长中心的自动化任务工具，支持自动完成每日、每周任务，包括签到、浏览案例、Star仓库、提Issue等。
 
+## 🚀 快速开始
+
+### 一键安装（推荐）
+
+在 Ubuntu/Debian/CentOS/Rocky Linux 服务器上执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh | sudo bash
+```
+
+或使用 wget：
+
+```bash
+wget -qO- https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh | sudo bash
+```
+
+**安装脚本会自动完成以下操作：**
+- ✅ 安装所有依赖（Go、Node.js、Python、Playwright、Chromium）
+- ✅ 克隆项目代码并编译
+- ✅ 配置 systemd 服务（开机自启）
+- ✅ 启动 Web 控制台（默认端口 8899）
+- ✅ 配置 VNC 服务（用于手动处理验证码）
+
+安装完成后访问 `http://你的服务器IP:8899` 即可使用。
+
+📖 **详细安装指南**：查看 [INSTALL.md](./INSTALL.md)
+
 ## 功能特性
 
 ### 自动化任务
@@ -32,19 +59,47 @@
 │   ├── *.service      # systemd服务文件
 │   ├── *.sh           # 自动化脚本
 │   └── Dockerfile     # Docker配置
+├── install.sh          # 🆕 一键安装脚本
+├── update.sh           # 🆕 更新脚本
+├── uninstall.sh        # 🆕 卸载脚本
+├── INSTALL.md          # 🆕 详细安装指南
 └── tools/              # 辅助工具脚本
 ```
 
 ## 技术栈
 
-- **语言**：Go 1.23.1
-- **浏览器自动化**：Playwright
+- **语言**：Go 1.22.0+
+- **浏览器自动化**：Playwright + Camoufox
 - **Web框架**：自建HTTP服务器
 - **部署**：systemd / Docker
+- **虚拟显示**：Xvfb + VNC
 
-## 最近更新 (2026-12-03)
+## 最近更新
 
-### 新增功能
+### 2026-01-XX - v2.0.0 重大更新 🎉
+
+#### 全新 UI 设计
+- ✨ 现代化深色主题设计系统
+- 🎨 侧边栏导航布局
+- 💎 精美的账号卡片和状态指示
+- 📊 优化的调度任务界面
+- 🎯 响应式设计，支持移动端
+
+#### 一键部署
+- 🚀 全自动安装脚本（install.sh）
+- 🔄 智能更新脚本（update.sh）
+- 🗑️ 安全卸载脚本（uninstall.sh）
+- 📖 完整的部署文档（INSTALL.md）
+
+#### 技术改进
+- 🔧 优化浏览器指纹伪装
+- 🛡️ 增强会话保活机制
+- 📝 完善日志输出
+- ⚡ 提升整体性能
+
+### 2026-12-03
+
+#### 新增功能
 - ✨ 实现AI云原生实践中心任务自动化
   - 体验AI云原生实践案例（每日+30积分）
   - 给AI云原生开发实践中心提Issue（每周+60积分）
@@ -97,15 +152,68 @@ hwcloud serve --addr :8899
 
 ## 部署
 
-### 使用systemd（推荐）
+### 一键安装（推荐）
 
-项目包含完整的systemd服务文件，支持：
-- 自动启动Web管理面板
-- 定时执行每日/每周任务
-- 自动保活机制
-- 日志管理
+使用自动化安装脚本，5-15分钟完成所有配置：
 
-详见 `deploy/` 目录下的配置文件。
+```bash
+curl -fsSL https://raw.githubusercontent.com/qiandali1999/hwcloud-automation/main/install.sh | sudo bash
+```
+
+详细安装指南请查看 [INSTALL.md](./INSTALL.md)
+
+### 服务管理
+
+安装完成后，所有服务已配置为开机自启。常用管理命令：
+
+```bash
+# 查看服务状态
+systemctl status hwcloud-console
+
+# 重启服务
+sudo systemctl restart hwcloud-console
+
+# 查看实时日志
+tail -f /opt/hwcloud-demo/logs/service.log
+
+# 停止服务
+sudo systemctl stop hwcloud-console
+```
+
+### 更新程序
+
+使用更新脚本更新到最新版本：
+
+```bash
+cd /opt/hwcloud-demo
+sudo bash update.sh
+```
+
+更新脚本会自动：
+- 拉取最新代码
+- 备份当前版本
+- 重新编译
+- 重启服务
+- 可选更新 Python 依赖
+
+### 卸载
+
+使用卸载脚本完全移除：
+
+```bash
+cd /opt/hwcloud-demo
+sudo bash uninstall.sh
+```
+
+卸载脚本支持：
+- 可选数据备份
+- 停止并删除所有服务
+- 清理程序文件
+- 可选删除依赖软件
+
+### 手动部署
+
+如果需要手动部署或自定义安装，详见 [INSTALL.md](./INSTALL.md) 的"手动部署"部分。
 
 ## 注意事项
 
@@ -134,6 +242,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o hwc
 本项目仅供学习交流使用。
 
 ## 更新日志
+
+### 2026-01-XX - v2.0.0
+- 🎨 全新 UI 设计：深色主题 + 侧边栏导航
+- 🚀 一键安装脚本：5-15分钟完成所有配置
+- 🔄 智能更新脚本：自动备份 + 回滚机制
+- 🗑️ 安全卸载脚本：可选数据备份
+- 📖 完整部署文档：涵盖安装、更新、故障排除
+- ⚡ 性能优化：更快的任务执行
 
 ### 2026-12-03
 - 新增AI云原生实践中心任务支持
