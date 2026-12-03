@@ -160,11 +160,16 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 		page.WaitForTimeout(20000)
 	}
 
-	// 2026-12-04 新增：环境就绪后，等待项目创建、代码拉取和编译完成
+	// 2026-12-04 优化：环境就绪后，等待项目编译完成
+	// 2026-12-04 优化升级：
+	//   - 增强关键词检测（更全面的中英文关键词）
+	//   - 不区分大小写检测
+	//   - 延长等待时间：10分钟 → 15分钟
+	//   - 添加元素状态检测（备用）
 	projectComplete := false
 	if ready {
-		// 等待最多10分钟，检查项目是否编译完成
-		compileDeadline := time.Now().Add(10 * time.Minute)
+		// 等待最多15分钟，检查项目是否编译完成
+		compileDeadline := time.Now().Add(15 * time.Minute)
 		for time.Now().Before(compileDeadline) {
 			page.WaitForTimeout(10000) // 每10秒检查一次
 
@@ -173,16 +178,31 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 				continue
 			}
 
-			// 检查关键词：编译成功、构建成功、任务完成等
+			// 转小写用于不区分大小写的匹配
+			bodyTextLower := strings.ToLower(bodyText)
+
+			// 增强的关键词列表（中英文全覆盖）
 			successKeywords := []string{
-				"编译成功", "构建成功", "Build Success",
-				"任务完成", "实践完成", "Complete",
-				"已完成", "SUCCESS",
+				// 中文
+				"编译成功", "编译完成", "编译完毕",
+				"构建成功", "构建完成", "构建完毕",
+				"任务完成", "任务已完成", "任务成功",
+				"实践完成", "实践成功", "实践已完成",
+				"已完成", "完成了", "全部完成",
+
+				// 英文（小写，用于不区分大小写匹配）
+				"build success", "build complete", "build finished",
+				"compile success", "compilation success",
+				"task complete", "task finished", "task success",
+				"practice complete", "practice finished",
+				"success", "complete", "finished",
 			}
 
+			// 检查关键词（不区分大小写）
 			hasSuccess := false
 			for _, kw := range successKeywords {
-				if strings.Contains(bodyText, kw) {
+				kwLower := strings.ToLower(kw)
+				if strings.Contains(bodyTextLower, kwLower) {
 					hasSuccess = true
 					projectComplete = true
 					break
@@ -193,8 +213,48 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 				break
 			}
 
+			// 如果文本检测未成功，尝试元素状态检测
+			if !projectComplete {
+				statusResult, err := page.Evaluate(`() => {
+					// 检查成功图标/样式
+					const successSelectors = [
+						'.success', '.complete', '.finished',
+						'[class*="success"]', '[class*="complete"]',
+						'.icon-success', '.icon-check', '.status-success'
+					];
+					for (const sel of successSelectors) {
+						const el = document.querySelector(sel);
+						if (el && el.offsetParent !== null) {
+							return true;
+						}
+					}
+
+					// 检查进度条是否100%
+					const progress = document.querySelector('progress, [role="progressbar"]');
+					if (progress) {
+						const value = parseFloat(progress.value || progress.getAttribute('aria-valuenow') || 0);
+						const max = parseFloat(progress.max || progress.getAttribute('aria-valuemax') || 100);
+						if (value >= max * 0.99) {
+							return true;
+						}
+					}
+
+					return false;
+				}`)
+
+				if err == nil {
+					if complete, ok := statusResult.(bool); ok && complete {
+						projectComplete = true
+						break
+					}
+				}
+			}
+
 			// 检查是否有错误
-			if strings.Contains(bodyText, "编译失败") || strings.Contains(bodyText, "构建失败") {
+			if strings.Contains(bodyTextLower, "编译失败") ||
+				strings.Contains(bodyTextLower, "构建失败") ||
+				strings.Contains(bodyTextLower, "build failed") ||
+				strings.Contains(bodyTextLower, "compile failed") {
 				break
 			}
 		}
