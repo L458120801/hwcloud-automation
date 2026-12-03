@@ -160,16 +160,60 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 		page.WaitForTimeout(20000)
 	}
 
-	msg := "环境未在 12 分钟内就绪（DevSpace 侧较慢，可稍后重试）"
+	// 2026-12-04 新增：环境就绪后，等待项目创建、代码拉取和编译完成
+	projectComplete := false
 	if ready {
-		msg = "环境已就绪，云端实践已触发"
+		// 等待最多10分钟，检查项目是否编译完成
+		compileDeadline := time.Now().Add(10 * time.Minute)
+		for time.Now().Before(compileDeadline) {
+			page.WaitForTimeout(10000) // 每10秒检查一次
+
+			bodyText, err := page.Locator("body").InnerText()
+			if err != nil {
+				continue
+			}
+
+			// 检查关键词：编译成功、构建成功、任务完成等
+			successKeywords := []string{
+				"编译成功", "构建成功", "Build Success",
+				"任务完成", "实践完成", "Complete",
+				"已完成", "SUCCESS",
+			}
+
+			hasSuccess := false
+			for _, kw := range successKeywords {
+				if strings.Contains(bodyText, kw) {
+					hasSuccess = true
+					projectComplete = true
+					break
+				}
+			}
+
+			if hasSuccess {
+				break
+			}
+
+			// 检查是否有错误
+			if strings.Contains(bodyText, "编译失败") || strings.Contains(bodyText, "构建失败") {
+				break
+			}
+		}
 	}
+
+	msg := "环境未在 12 分钟内就绪（DevSpace 侧较慢，可稍后重试）"
+	if ready && projectComplete {
+		msg = "环境已就绪，项目编译完成"
+	} else if ready && !projectComplete {
+		msg = "环境已就绪，但项目未在10分钟内完成编译（可能仍在进行中，请稍后在成长中心确认）"
+	}
+
 	out := map[string]any{
-		"ok":               ready,
-		"agreed":           agreed,
-		"env_ready":        ready,
+		"ok":                ready && projectComplete,
+		"agreed":            agreed,
+		"env_ready":         ready,
+		"project_complete":  projectComplete,
 		"dismissed_upgrade": dismissedUpgrade,
-		"msg":              msg,
+		"msg":               msg,
 	}
 	if !ready && lastText != "" {
 		out["page_hint"] = clipRunes(lastText, 300)
