@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>hwcloud 控制台</title>
+<link rel="stylesheet" href="/static/app-v2.css">
+</head>
+<body>
+
+<!-- 认证界面 -->
+<div class="auth-screen" id="authScreen">
+  <div class="modal-box" style="max-width:420px">
+    <div class="modal-header" style="text-align:center">
+      <h1 class="modal-title" id="authTitle">hwcloud 控制台</h1>
+      <p class="modal-subtitle" id="authSub">请输入访问密码</p>
+    </div>
+
+    <div id="setupBlock" style="display:none">
+      <div class="form-group">
+        <label class="form-label">用户名</label>
+        <input class="form-input" id="setupUser" placeholder="至少 3 位" autocomplete="username">
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码</label>
+        <input class="form-input" id="setupPw" type="password" placeholder="至少 6 位" autocomplete="new-password">
+      </div>
+      <div class="form-group">
+        <label class="form-label">确认密码</label>
+        <input class="form-input" id="setupPw2" type="password" placeholder="再次输入" autocomplete="new-password">
+      </div>
+    </div>
+
+    <div id="loginBlock">
+      <div class="form-group">
+        <label class="form-label">用户名</label>
+        <input class="form-input" id="authUser" placeholder="用户名" autocomplete="username">
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码</label>
+        <input class="form-input" id="authPw" type="password" placeholder="密码" autocomplete="current-password">
+      </div>
+    </div>
+
+    <button class="btn btn-primary btn-lg" id="authBtn" data-call="doAuth" style="width:100%;margin-top:8px">进入</button>
+    <div class="msg" id="authMsg"></div>
+  </div>
+</div>
+
+<!-- 主应用布局 -->
+<div class="app-layout" id="mainWrap" style="display:none">
+
+  <!-- 侧边栏 -->
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">
+        <div class="sidebar-logo-icon">H</div>
+        <span>hwcloud</span>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <a class="sidebar-nav-item active" data-nav="accounts">
+        <span class="sidebar-nav-icon">👥</span>
+        <span>账号管理</span>
+      </a>
+      <a class="sidebar-nav-item" data-nav="timers">
+        <span class="sidebar-nav-icon">⏰</span>
+        <span>定时任务</span>
+      </a>
+      <a class="sidebar-nav-item" data-nav="push">
+        <span class="sidebar-nav-icon">📱</span>
+        <span>通知推送</span>
+      </a>
+      <a class="sidebar-nav-item" data-nav="labs">
+        <span class="sidebar-nav-icon">🧪</span>
+        <span>可用实验</span>
+      </a>
+      <a class="sidebar-nav-item" data-nav="logs">
+        <span class="sidebar-nav-icon">📄</span>
+        <span>日志查看</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="btn btn-ghost btn-sm" data-call="doLogout" style="width:100%">退出登录</button>
+    </div>
+  </aside>
+
+  <!-- 主内容区 -->
+  <main class="main-content">
+
+    <!-- 顶部栏 -->
+    <div class="topbar">
+      <div class="topbar-breadcrumb">
+        <span>控制台</span>
+        <span class="topbar-breadcrumb-sep">/</span>
+        <span class="topbar-breadcrumb-current" id="currentNav">账号管理</span>
+      </div>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-info">
+        <span class="topbar-clock" id="clock"></span>
+        <div class="topbar-user">
+          <span>👤</span>
+          <span id="userInfo"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 页面内容 -->
+    <div class="page-content">
+
+      <!-- 账号管理页面 -->
+      <div id="accountsPage" class="page-section">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              账号列表
+              <span class="badge badge-primary" id="accCount">0</span>
+            </h2>
+            <div class="card-actions">
+              <button class="btn btn-secondary btn-sm" data-call="loadAccounts">
+                <span>🔄</span>
+                刷新
+              </button>
+              <button class="btn btn-primary btn-sm" data-call="openAdd">
+                <span>➕</span>
+                添加账号
+              </button>
+            </div>
+          </div>
+          <div class="card-body">
+
+            <!-- 批量操作 -->
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:24px;padding:16px;background:var(--color-bg-secondary);border-radius:var(--radius-lg)">
+              <span style="color:var(--color-text-muted);font-size:var(--font-size-sm);font-weight:600">全部账号批量操作：</span>
+              <button class="btn btn-secondary btn-sm" data-call="runAll" data-arg="keepalive">保活</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="daily">一键日常</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="weekly">一键周常</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="gallery-publish">一键月度</button>
+            </div>
+
+            <div id="accList" class="account-grid">
+              <div class="empty-state">
+                <div class="empty-state-icon">📦</div>
+                <div class="empty-state-title">加载中…</div>
+              </div>
+            </div>
+            <div class="msg" id="globalMsg"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 定时任务页面 -->
+      <div id="timersPage" class="page-section" style="display:none">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">定时任务</h2>
+            <div class="card-actions">
+              <button class="btn btn-primary btn-sm" onclick="showAddScheduleModal()">
+                <span>➕</span>
+                新增调度
+              </button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="timerBox">
+              <div class="empty-state">
+                <div class="empty-state-icon">⏰</div>
+                <div class="empty-state-title">加载中…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 通知推送页面 -->
+      <div id="pushPage" class="page-section" style="display:none">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">通知推送配置</h2>
+          </div>
+          <div class="card-body">
+            <p style="color:var(--color-text-secondary);margin-bottom:24px;line-height:1.6">
+              使用 <a href="https://www.pushplus.plus" target="_blank" rel="noopener" style="color:var(--color-primary)">PushPlus</a> 推送任务结果到微信。
+              微信扫码登录后复制 token 填在下面即可。只有会加积分的任务（日常/周常/展览馆发布等）结束后推送，保活、检查这类不推送。
+            </p>
+
+            <div class="form-group">
+              <label class="form-label">PushPlus Token</label>
+              <input type="password" class="form-input" id="pushToken" placeholder="粘贴 PushPlus token" autocomplete="off" spellcheck="false">
+              <div class="form-hint">Token 仅保存在本机服务器，不会上传到其他地方</div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">当前状态</label>
+              <div id="pushState" style="color:var(--color-text-muted)">读取中…</div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">推送时机</label>
+              <div style="display:flex;gap:16px;flex-wrap:wrap">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="pushEvDone" checked>
+                  <span>任务完成</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="pushEvFail" checked>
+                  <span>任务失败</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="pushEnabled" checked>
+                <span class="form-label" style="margin:0">启用推送通知</span>
+              </label>
+            </div>
+
+            <div style="display:flex;gap:12px;flex-wrap:wrap">
+              <button class="btn btn-primary" data-call="savePush">保存配置</button>
+              <button class="btn btn-secondary" data-call="testPush">发送测试</button>
+              <button class="btn btn-danger" data-call="clearPushToken">清除 Token</button>
+            </div>
+            <div class="msg" id="pushMsg"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 可用实验页面 -->
+      <div id="labsPage" class="page-section" style="display:none">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              可用实验
+              <span class="badge badge-primary" id="labCount">—</span>
+            </h2>
+            <div class="card-actions">
+              <button class="btn btn-primary btn-sm" data-call="loadLabs">查询</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <p style="color:var(--color-text-secondary);margin-bottom:16px">
+              按剩余免费名额和时长排序。跑「云实验」时会自动挑最短的那个。
+            </p>
+            <div id="labBox">
+              <div class="empty-state">
+                <div class="empty-state-icon">🧪</div>
+                <div class="empty-state-title">点击「查询」加载当天的实验名额</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 日志页面 -->
+      <div id="logsPage" class="page-section" style="display:none">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">系统日志</h2>
+            <div class="card-actions">
+              <button class="btn btn-secondary btn-sm" data-call="loadLogRefresh">刷新</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" data-log="service.log" data-call="loadLogTab">service</button>
+              <button class="btn btn-sm btn-ghost" data-log="keepalive.log" data-call="loadLogTab">keepalive</button>
+              <button class="btn btn-sm btn-ghost" data-log="daily.log" data-call="loadLogTab">daily</button>
+              <button class="btn btn-sm btn-ghost" data-log="weekly.log" data-call="loadLogTab">weekly</button>
+            </div>
+            <pre id="logBox" style="background:var(--color-bg);color:var(--color-text-secondary);padding:16px;border-radius:var(--radius-md);max-height:500px;overflow:auto;font-size:12px;line-height:1.6">加载中…</pre>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</div>
+
+<!-- 所有模态框保持原有结构，只更新样式类名 -->
+<!-- GitCode 凭据模态框 -->
+<div class="modal" id="gitcodeModal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title">GitCode 账号</h3>
+      <p class="modal-subtitle">存一份账密，会话失效时自动重登，提 Issue 就不会断</p>
+    </div>
+
+    <div class="bind-state" id="gcBindState" hidden>
+      <span class="bind-icon" id="gcBindIcon">•</span>
+      <span class="bind-text" id="gcBindText"></span>
+      <button class="btn btn-sm" data-call="probeBindState">重新查询</button>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">用户名</label>
+      <input class="form-input" id="gcUser" placeholder="GitCode 用户名" autocomplete="username">
+    </div>
+    <div class="form-group">
+      <label class="form-label">密码</label>
+      <input class="form-input" id="gcPass" type="password" placeholder="GitCode 密码" autocomplete="current-password">
+    </div>
+
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-primary" data-call="saveGitCode">保存并登录</button>
+      <button class="btn btn-secondary" data-call="closeGitCode">关闭</button>
+    </div>
+    <div class="msg" id="gcMsg"></div>
+
+    <div class="vnc-box" id="gcVnc" hidden>
+      <div class="vnc-head">
+        <strong id="vncTitle">登录进行中，可以在这里看画面</strong>
+        <button class="btn btn-sm" data-call="hideVnc">收起</button>
+      </div>
+      <div class="vnc-body">
+        <p class="vnc-tip" id="vncTip">服务器正在打开浏览器。如果卡在滑块验证码，用下面任一方式连进来手动操作。</p>
+        <div class="vnc-row" id="vncWebRow" hidden>
+          <span class="vnc-k">推荐</span>
+          <a class="btn btn-sm btn-primary" id="vncWebBtn" href="/vnc/" target="_blank" rel="noopener">
+            在浏览器中打开画面
+          </a>
+          <span class="vnc-inline-hint">不用装客户端</span>
+        </div>
+        <div class="vnc-sep" id="vncSep" hidden><span>或者用 VNC 客户端</span></div>
+        <div class="vnc-row">
+          <span class="vnc-k">1. SSH 隧道</span>
+          <code class="vnc-cmd" id="vncTunnel">—</code>
+          <button class="btn btn-sm" data-call="copyVncTunnel">复制</button>
+        </div>
+        <div class="vnc-row">
+          <span class="vnc-k">2. 连接地址</span>
+          <code class="vnc-cmd" id="vncAddr">—</code>
+        </div>
+        <div class="vnc-row">
+          <span class="vnc-k">3. 密码</span>
+          <code class="vnc-cmd" id="vncPass">—</code>
+          <button class="btn btn-sm" data-call="copyVncPass">复制</button>
+        </div>
+        <div class="vnc-hint" id="vncHint"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 成长中心任务列表 -->
+<div class="modal" id="tasksModal">
+  <div class="modal-box" style="max-width:640px">
+    <div class="modal-header">
+      <h3 class="modal-title" id="tasksTitle">成长中心任务</h3>
+      <p class="modal-subtitle">1-5 星全部任务；未完成的按星级从低到高做更划算</p>
+    </div>
+    <div id="tasksBody" class="tasks-list"></div>
+    <button class="btn btn-secondary" data-call="closeTasks">关闭</button>
+  </div>
+</div>
+
+<!-- 添加账号弹窗 -->
+<div class="modal" id="addModal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title">添加账号</h3>
+      <p class="modal-subtitle">添加时会直接走一遍登录流程，成功即完成设备信任</p>
+    </div>
+    <div class="form-group">
+      <label class="form-label">手机号</label>
+      <input class="form-input" id="newPhone" placeholder="请输入手机号" autocomplete="username">
+    </div>
+    <div class="form-group">
+      <label class="form-label">密码</label>
+      <input class="form-input" id="newPassword" type="password" placeholder="密码" autocomplete="current-password">
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-primary" data-call="doAdd">添加</button>
+      <button class="btn btn-secondary" data-call="closeAdd">取消</button>
+    </div>
+    <div class="msg" id="addMsg"></div>
+  </div>
+</div>
+
+<!-- 登录弹窗 -->
+<div class="modal" id="loginModal">
+  <div class="modal-box" style="max-width:520px">
+    <div class="modal-header">
+      <h3 class="modal-title" id="loginTitle">登录</h3>
+      <p class="modal-subtitle" id="loginSub"></p>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" id="loginPhoneLabel">手机号</label>
+      <input class="form-input" id="loginPhone" autocomplete="username">
+    </div>
+    <div class="form-group">
+      <label class="form-label" id="loginPwdLabel">密码</label>
+      <input class="form-input" id="loginPassword" type="password" autocomplete="current-password">
+    </div>
+
+    <div id="savePwdRow" style="margin-bottom:16px">
+      <button class="btn btn-sm btn-secondary" id="btnSavePwd" data-call="savePassword">保存密码</button>
+      <span style="font-size:var(--font-size-sm);color:var(--color-text-muted);margin-left:8px">只存本机，供掉线后自动重登</span>
+    </div>
+
+    <div id="cscBlock" style="display:none">
+      <div class="form-group">
+        <label class="form-label">浏览器登录</label>
+        <div class="csc-box" id="cscBox">
+          <div class="csc-hint" id="cscHint">正在启动浏览器…</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="loginVncRow" style="display:none">
+      <div class="form-group">
+        <label class="form-label">画面</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <a class="btn btn-sm btn-primary" href="/vnc/" target="_blank" rel="noopener">
+            在浏览器中打开画面
+          </a>
+          <span style="font-size:var(--font-size-sm);color:var(--color-text-muted)">
+            卡在滑块或需要短信时，在这里操作
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <div id="smsBlock" style="display:none">
+      <div class="form-group">
+        <label class="form-label">短信验证码</label>
+        <input class="form-input" id="loginCode" placeholder="6 位数字" maxlength="6" inputmode="numeric">
+      </div>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <button class="btn btn-primary" id="btnLogin" data-call="doLogin">登录</button>
+      <button class="btn btn-secondary" id="btnManualLogin" data-call="startManualLoginFromModal">手动登录</button>
+      <button class="btn btn-primary" id="btnTrust" data-call="doTrust" style="display:none">提交验证码</button>
+    </div>
+    <button class="btn btn-ghost btn-sm" data-call="closeLogin" style="width:100%">关闭</button>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+</div>
+
+<!-- 调度管理模态框 -->
+<div id="scheduleModal" class="modal">
+  <div class="modal-box" style="max-width:480px">
+    <div class="modal-header">
+      <h3 class="modal-title" id="scheduleModalTitle">新增调度</h3>
+    </div>
+
+    <input type="hidden" id="scheduleID">
+
+    <div class="form-group">
+      <label class="form-label">任务类型</label>
+      <select class="form-select" id="scheduleTaskType" onchange="updateScheduleFormVisibility()">
+        <option value="daily">每日任务</option>
+        <option value="weekly">每周任务</option>
+        <option value="monthly">每月任务</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">执行时间</label>
+      <input type="time" class="form-input" id="scheduleTime" value="09:00">
+    </div>
+
+    <div class="form-group" id="scheduleWeekdayRow" style="display:none">
+      <label class="form-label">星期几</label>
+      <select class="form-select" id="scheduleWeekday">
+        <option value="1">周一</option>
+        <option value="2">周二</option>
+        <option value="3">周三</option>
+        <option value="4">周四</option>
+        <option value="5">周五</option>
+        <option value="6">周六</option>
+        <option value="7">周日</option>
+      </select>
+    </div>
+
+    <div class="form-group" id="scheduleDayRow" style="display:none">
+      <label class="form-label">日期</label>
+      <select class="form-select" id="scheduleDay">
+        <option value="1">1号</option>
+        <option value="2">2号</option>
+        <option value="3">3号</option>
+        <option value="5">5号</option>
+        <option value="10">10号</option>
+        <option value="15">15号</option>
+        <option value="20">20号</option>
+        <option value="25">25号</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">执行账号</label>
+      <select class="form-select" id="scheduleAccountsSelect">
+        <option value="all">所有账号</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input type="checkbox" id="scheduleEnabled" checked>
+        <span class="form-label" style="margin:0">立即启用此调度</span>
+      </label>
+    </div>
+
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-primary" onclick="saveSchedule()">保存</button>
+      <button class="btn btn-secondary" onclick="closeScheduleModal()">取消</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+<script>
+// 导航切换逻辑
+document.querySelectorAll('[data-nav]').forEach(item => {
+  item.addEventListener('click', function(e) {
+    e.preventDefault();
+    const target = this.dataset.nav;
+
+    // 更新侧边栏激活状态
+    document.querySelectorAll('.sidebar-nav-item').forEach(el => el.classList.remove('active'));
+    this.classList.add('active');
+
+    // 更新面包屑
+    const navNames = {
+      'accounts': '账号管理',
+      'timers': '定时任务',
+      'push': '通知推送',
+      'labs': '可用实验',
+      'logs': '日志查看'
+    };
+    document.getElementById('currentNav').textContent = navNames[target] || target;
+
+    // 显示对应页面
+    document.querySelectorAll('.page-section').forEach(page => page.style.display = 'none');
+    const targetPage = document.getElementById(target + 'Page');
+    if(targetPage) targetPage.style.display = 'block';
+
+    // 触发对应页面的加载逻辑
+    if(target === 'timers') {
+      loadTimers();
+    } else if(target === 'labs') {
+      // 实验页面需要手动点查询
+    } else if(target === 'logs') {
+      // 日志页面在切换时刷新
+      if(typeof loadLogRefresh === 'function') loadLogRefresh();
+    }
+  });
+});
+
+// 日志标签切换
+document.querySelectorAll('[data-log]').forEach(tab => {
+  tab.addEventListener('click', function() {
+    document.querySelectorAll('[data-log]').forEach(t => {
+      t.classList.remove('btn-primary');
+      t.classList.add('btn-ghost');
+    });
+    this.classList.remove('btn-ghost');
+    this.classList.add('btn-primary');
+  });
+});
+</script>
+</body>
+</html>

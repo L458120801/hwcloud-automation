@@ -246,7 +246,7 @@ async function loadAccounts(){
     $('accCount').textContent = accounts.length;
 
     if(!accounts.length){
-      $('accList').innerHTML = '<div class="empty">还没有账号，点击右上角「添加账号」</div>';
+      $('accList').innerHTML = '<div class="empty-state"><div class="empty-state-icon">👤</div><div class="empty-state-title">还没有账号</div><div class="empty-state-description">点击右上角「添加账号」按钮添加您的第一个账号</div></div>';
       return;
     }
 
@@ -440,101 +440,64 @@ function editRemark(id){
 
 function renderAccount(a){
   const alive = a.alive === true;
-  const status = alive
-    ? '<span class="dot ok"></span><span class="ok">在线</span>'
-    : '<span class="dot err"></span><span class="err">离线</span>';
-  const trust = a.trusted
-    ? '<span class="ok">已信任</span>'
-    : '<span class="warn">未信任</span>';
+  const statusClass = alive ? 'online' : 'offline';
+  const statusText = alive ? '在线' : '离线';
 
-  const items = [
-    ['状态', status],
-    ['设备信任', trust],
-  ];
-  // 自动保活开关。
-  //
-  // 关掉后保活只做纯协议续期，不再拉起浏览器走账密登录。
-  // 开了双重验证的账号必须关掉 —— 否则每次保活都会发一条短信，
-  // 用户手机上被反复轰炸，却不知道是后台在发。
+  const trust = a.trusted ? '已信任' : '未信任';
+  const trustColor = a.trusted ? 'var(--color-success)' : 'var(--color-warning)';
+
+  // 自动保活开关
   const keepOn = a.auto_keep_alive !== false;
-  items.push(['自动保活',
-    '<span class="keepalive-sw" data-act="autokeepalive" data-arg="' +
-      (keepOn ? 'off' : 'on') + '">' +
-      (keepOn ? '<span class="ok">已开启</span>' : '<span class="warn">已关闭</span>') +
-      '<span class="hint">（点击' + (keepOn ? '关闭' : '开启') + '）</span>' +
-    '</span>']);
-  if(a.username) items.push(['用户名', esc(a.username)]);
-  // 积分：-1 表示取不到（离线/接口失败），显示 — 而不是 0
-  items.push(['积分', a.beans >= 0
-    ? '<span class="beans">' + a.beans + '</span>'
-    : '<span class="hint">—</span>']);
-  if(a.remain_days > 0) items.push(['凭据剩余', a.remain_days.toFixed(1) + ' 天']);
-  if(a.last_sign) items.push(['上次签到', esc(a.last_sign.slice(5,16))]);
-  if(a.last_devspace) items.push(['上次DevSpace', esc(a.last_devspace.slice(5,16))]);
-  if(a.last_error) items.push(['错误', '<span class="err">' + esc(a.last_error.slice(0,40)) + '</span>']);
 
-  // 按钮统一用 data-act / data-arg 传参，由容器上的事件委托分发。
-  //
-  // 为什么不用 onclick="runTask('...')"：
-  //   HTML 实体转义（&#39;）在属性解析时会被**解码回 '**，
-  //   所以在 onclick 里拼 JS 字符串时，esc() 根本挡不住引号逃逸 ——
-  //   实测 <button onclick="runTask('x&#39;);alert(1);//')"> 会变成
-  //   onclick="runTask('x');alert(1);//')"，直接执行。
-  //   data-* 属性的值只当数据读，不参与 JS 解析，天然安全。
+  // 生成头像字母（取备注或手机号首字符）
+  const avatarText = (a.remark || a.phone || '?').charAt(0).toUpperCase();
+
+  // 显示名称：优先备注，否则手机号
+  const displayName = a.remark ? esc(a.remark) : esc(a.phone);
+  const displayId = a.remark ? esc(a.phone) : (a.username ? esc(a.username) : '');
+
+  // 按钮生成函数
   const act = (action, arg, label, cls) =>
-    '<button class="btn sm' + (cls ? ' ' + cls : '') +
+    '<button class="btn btn-' + (cls || 'secondary') + ' btn-sm' +
     '" data-act="' + action + '" data-arg="' + esc(arg) + '">' + label + '</button>';
 
-  return '<div class="acc" data-id="' + esc(a.id) + '">' +
-    '<div class="acc-head">' +
-      // 备注放最前面，比手机号更醒目 —— 账号多了以后用户靠备注认号
-      remarkChip(a) +
-      '<span class="acc-phone">' + esc(a.phone) + '</span>' +
-      (a.username ? '<span class="acc-user">' + esc(a.username) + '</span>' : '') +
-      '<span class="spacer"></span>' +
-      status +
+  return '<div class="account-card" data-id="' + esc(a.id) + '">' +
+    '<div class="account-card-header">' +
+      '<div class="account-avatar">' + avatarText + '</div>' +
+      '<div class="account-info">' +
+        '<div class="account-name">' + displayName + '</div>' +
+        (displayId ? '<div class="account-id">' + displayId + '</div>' : '') +
+      '</div>' +
+      '<div class="account-status ' + statusClass + '">' +
+        '<span class="account-status-dot"></span>' +
+        '<span>' + statusText + '</span>' +
+      '</div>' +
     '</div>' +
-    '<div class="acc-body">' +
-      items.map(([k,v]) => '<div class="item"><span class="k">'+k+'</span><span>'+v+'</span></div>').join('') +
+
+    '<div class="account-stats">' +
+      '<div class="account-stat">' +
+        '<span class="account-stat-value">' + (a.beans >= 0 ? a.beans : '—') + '</span>' +
+        '<span class="account-stat-label">积分</span>' +
+      '</div>' +
+      '<div class="account-stat">' +
+        '<span class="account-stat-value" style="color:' + trustColor + '">' + trust + '</span>' +
+        '<span class="account-stat-label">设备信任</span>' +
+      '</div>' +
+      '<div class="account-stat">' +
+        '<span class="account-stat-value" style="color:' + (keepOn ? 'var(--color-success)' : 'var(--color-warning)') + '">' + (keepOn ? '开启' : '关闭') + '</span>' +
+        '<span class="account-stat-label">自动保活</span>' +
+      '</div>' +
     '</div>' +
-    // 按钮分三组：日常 / 周常 / 工具。
-    // 之前十几个按钮平铺一行，用户找不到哪个是「每天要做」的。
-    '<div class="acc-actions">' +
-      '<div class="act-group">' +
-        '<span class="act-label">日常</span>' +
-        act('run', 'daily', '一键日常', 'primary') +
-        act('run', 'sign', '签到') +
-        act('run', 'devspace', 'DevSpace') +
-        act('run', 'harmony-daily', '鸿蒙浏览') +
-        act('run', 'harmony-star-run', '鸿蒙Star') +
-      '</div>' +
-      '<div class="act-group">' +
-        '<span class="act-label">周常</span>' +
-        act('run', 'weekly', '一键周常', 'primary') +
-        act('run', 'issue', '提Issue') +
-        act('run', 'star', 'Star仓库') +
-      '</div>' +
-      '<div class="act-group">' +
-        '<span class="act-label">一次性</span>' +
-        act('run', 'grape', 'Star Grape') +
-        act('run', 'ict', 'ICT创新赛') +
-      '</div>' +
-      '<div class="act-group">' +
-        '<span class="act-label">每月</span>' +
-        act('run', 'gallery-publish', '展览馆发布', 'primary') +
-      '</div>' +
-      '<div class="act-group">' +
-        '<span class="act-label">工具</span>' +
-        gitcodeBtn(a) +
-        act('run', 'harmony-bind', '鸿蒙绑定') +
-        act('run', 'keepalive', '保活') +
-        act('manual', '', '手动登录', 'primary') +
-        act('relogin', '', '重新登录') +
-        act('beans', '', '积分') +
-        act('check', '', '检查') +
-        act('tasks', '', '任务') +
-        act('remove', '', '删除', 'danger') +
-      '</div>' +
+
+    '<div class="account-actions">' +
+      act('run', 'daily', '📅 一键日常', 'primary') +
+      act('run', 'weekly', '📅 一键周常', 'primary') +
+      act('run', 'gallery-publish', '🎨 月度任务', 'success') +
+      act('gitcode', a.id, '🔗 GitCode', 'secondary') +
+      act('manual', '', '🔑 手动登录', 'secondary') +
+      act('beans', '', '💰 积分', 'secondary') +
+      act('check', '', '✓ 检查', 'secondary') +
+      act('remove', '', '🗑️ 删除', 'danger') +
     '</div>' +
   '</div>';
 }
@@ -596,7 +559,7 @@ function bindAccountActions(){
     const act = btn.dataset.act;
     const arg = btn.dataset.arg || '';
     // 账号 id 从所属卡片上取（卡片一定有 data-id）
-    const card = btn.closest('.acc');
+    const card = btn.closest('.account-card');
     const id = card ? card.getAttribute('data-id') : '';
 
     switch(act){
@@ -2024,17 +1987,235 @@ async function clearPushToken(){
 async function loadTimers(){
   try{
     const d = await api('/api/timers');
-    if(d.platform === 'windows'){
-      $('timerBox').innerHTML = '<div class="hint">' + esc(d.note || 'Windows 环境') + '</div>';
-      return;
+
+    // 如果有任务列表，渲染任务
+    if(d.tasks && d.tasks.length > 0){
+      let html = '';
+
+      for(const task of d.tasks){
+        if(task.schedules && task.schedules.length > 0){
+          for(const sch of task.schedules){
+            const taskType = task.name; // daily, weekly, monthly
+            const enabled = sch.enabled;
+
+            // 图标映射
+            const icons = {
+              'daily': '📅',
+              'weekly': '📆',
+              'monthly': '🗓️'
+            };
+            const icon = icons[taskType] || '⏰';
+
+            // 任务类型中文
+            const typeNames = {
+              'daily': '每日任务',
+              'weekly': '每周任务',
+              'monthly': '每月任务'
+            };
+            const typeName = typeNames[taskType] || task.description;
+
+            // 格式化账号显示
+            let accountsText = '';
+            if(sch.accounts && sch.accounts.length > 0){
+              if(sch.accounts[0] === 'all'){
+                accountsText = '👥 所有账号';
+              }else{
+                const accountNames = [];
+                for(const accId of sch.accounts){
+                  const acc = accounts.find(a => a.id === accId);
+                  if(acc){
+                    accountNames.push(acc.remark || accId);
+                  }else{
+                    accountNames.push(accId);
+                  }
+                }
+                accountsText = '👤 ' + accountNames.join(', ');
+              }
+            }
+
+            // 格式化时间显示
+            let timeText = sch.time;
+            if(sch.weekday > 0){
+              const weekdays = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+              timeText += ' ' + weekdays[sch.weekday];
+            }
+            if(sch.day > 0){
+              timeText += ' 每月' + sch.day + '号';
+            }
+
+            const lastRun = sch.last_run || '从未运行';
+
+            html += '<div class="schedule-card ' + taskType + '">' +
+              '<div class="schedule-icon">' + icon + '</div>' +
+              '<div class="schedule-info">' +
+                '<div class="schedule-task-type">' + esc(typeName) + '</div>' +
+                '<div class="schedule-time">' + esc(timeText) + '</div>' +
+                '<div class="schedule-accounts">' + accountsText + '</div>' +
+                '<div class="schedule-last-run">上次运行: ' + esc(lastRun) + '</div>' +
+              '</div>' +
+              '<div class="schedule-toggle">' +
+                '<label class="switch">' +
+                  '<input type="checkbox" ' + (enabled ? 'checked' : '') + ' onchange="toggleSchedule(\'' + esc(task.name) + '\',\'' + esc(sch.id) + '\')">' +
+                  '<span class="switch-slider"></span>' +
+                '</label>' +
+              '</div>' +
+              '<div class="schedule-actions">' +
+                '<button class="btn btn-secondary btn-sm" onclick="editSchedule(\'' + esc(task.name) + '\',\'' + esc(sch.id) + '\')">✏️ 编辑</button>' +
+                '<button class="btn btn-danger btn-sm" onclick="deleteSchedule(\'' + esc(task.name) + '\',\'' + esc(sch.id) + '\')">🗑️ 删除</button>' +
+              '</div>' +
+            '</div>';
+          }
+        }
+      }
+
+      if(html){
+        $('timerBox').innerHTML = '<div class="schedule-list">' + html + '</div>';
+      }else{
+        $('timerBox').innerHTML = '<div class="empty-state"><div class="empty-state-icon">⏰</div><div class="empty-state-title">暂无调度</div><div class="empty-state-description">点击右上角「新增调度」按钮添加定时任务</div></div>';
+      }
+    } else if(d.error) {
+      $('timerBox').innerHTML = '<div class="empty-state"><div class="empty-state-icon">⚠️</div><div class="empty-state-title">加载失败</div><div class="empty-state-description">' + esc(d.error) + '</div></div>';
+    } else {
+      $('timerBox').innerHTML = '<div class="empty-state"><div class="empty-state-icon">⏰</div><div class="empty-state-title">暂无定时任务</div><div class="empty-state-description">点击右上角「新增调度」按钮开始</div></div>';
     }
-    if(d.raw){
-      $('timerBox').innerHTML = '<pre>' + esc(d.raw) + '</pre>';
-      return;
-    }
-    $('timerBox').innerHTML = '<div class="hint">' + esc(d.error || '无数据') + '</div>';
   }catch(e){
-    $('timerBox').innerHTML = '<div class="hint err">' + esc(e.message) + '</div>';
+    $('timerBox').innerHTML = '<div class="empty-state"><div class="empty-state-icon">⚠️</div><div class="empty-state-title">加载失败</div><div class="empty-state-description">' + esc(e.message) + '</div></div>';
+  }
+}
+
+async function toggleSchedule(taskName, scheduleID){
+  try{
+    const r = await api('/api/scheduler/schedule/toggle', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({task_name: taskName, schedule_id: scheduleID}),
+    });
+    if(r.error){
+      alert('操作失败: ' + r.error);
+      return;
+    }
+    loadTimers();
+  }catch(e){
+    alert('操作异常: ' + e.message);
+  }
+}
+
+async function deleteSchedule(taskName, scheduleID){
+  if(!confirm('确定要删除这个调度吗？')) return;
+
+  try{
+    const r = await api('/api/scheduler/schedule/delete', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({task_name: taskName, schedule_id: scheduleID}),
+    });
+    if(r.error){
+      alert('删除失败: ' + r.error);
+      return;
+    }
+    loadTimers();
+  }catch(e){
+    alert('删除异常: ' + e.message);
+  }
+}
+
+function showAddScheduleModal(){
+  // 显示添加调度的模态框
+  const modal = $('scheduleModal');
+  if(!modal){
+    alert('模态框未找到，请刷新页面');
+    return;
+  }
+
+  // 重置表单
+  $('scheduleTaskType').value = 'daily';
+  $('scheduleTime').value = '09:00';
+  $('scheduleWeekday').value = '1';
+  $('scheduleDay').value = '1';
+  $('scheduleEnabled').checked = true;
+  $('scheduleModalTitle').textContent = '新增调度';
+  $('scheduleID').value = '';
+
+  // 填充账号下拉列表
+  const select = $('scheduleAccountsSelect');
+  if(select){
+    // 清空现有选项
+    select.innerHTML = '<option value="all">所有账号</option>';
+
+    // 添加各个账号选项
+    if(accounts && accounts.length > 0){
+      for(const acc of accounts){
+        const opt = document.createElement('option');
+        opt.value = acc.id;
+        opt.textContent = acc.remark ? (acc.remark + ' (' + acc.id + ')') : acc.id;
+        select.appendChild(opt);
+      }
+    }
+  }
+
+  updateScheduleFormVisibility();
+  modal.style.display = 'flex';
+}
+
+function editSchedule(taskName, scheduleID){
+  alert('编辑功能开发中...');
+  // TODO: 实现编辑功能
+}
+
+function closeScheduleModal(){
+  const modal = $('scheduleModal');
+  if(modal) modal.style.display = 'none';
+}
+
+function updateScheduleFormVisibility(){
+  const taskType = $('scheduleTaskType').value;
+  const weekdayRow = $('scheduleWeekdayRow');
+  const dayRow = $('scheduleDayRow');
+
+  if(weekdayRow) weekdayRow.style.display = (taskType === 'weekly') ? '' : 'none';
+  if(dayRow) dayRow.style.display = (taskType === 'monthly') ? '' : 'none';
+}
+
+async function saveSchedule(){
+  const taskType = $('scheduleTaskType').value;
+  const time = $('scheduleTime').value;
+  const weekday = parseInt($('scheduleWeekday').value) || 0;
+  const day = parseInt($('scheduleDay').value) || 0;
+  const accountSelect = $('scheduleAccountsSelect').value;
+  const enabled = $('scheduleEnabled').checked;
+
+  // 解析账号列表
+  let accounts = [];
+  if(accountSelect === 'all'){
+    accounts = ['all'];
+  }else{
+    accounts = [accountSelect];
+  }
+
+  const schedule = {
+    time: time,
+    weekday: (taskType === 'weekly') ? weekday : 0,
+    day: (taskType === 'monthly') ? day : 0,
+    accounts: accounts,
+    enabled: enabled
+  };
+
+  try{
+    const r = await api('/api/scheduler/schedule/add', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({task_name: taskType, schedule: schedule}),
+    });
+
+    if(r.error){
+      alert('保存失败: ' + r.error);
+      return;
+    }
+
+    closeScheduleModal();
+    loadTimers();
+  }catch(e){
+    alert('保存异常: ' + e.message);
   }
 }
 

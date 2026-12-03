@@ -9,7 +9,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -65,6 +64,9 @@ type Server struct {
 	// 返回 job id，后台 goroutine 跑，前端轮询 /api/jobs 拿进度。
 	jobMu sync.Mutex
 	jobs  map[string]*jobState
+
+	// 内置调度器V2，支持多账号独立调度。
+	schedulerV2 *SchedulerV2
 }
 
 // jobState 是一次长任务执行的状态。
@@ -96,7 +98,8 @@ func NewServer(addr string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+
+	s := &Server{
 		store:       store,
 		auth:        newAuth(),
 		addr:        addr,
@@ -104,7 +107,13 @@ func NewServer(addr string) (*Server, error) {
 		loginFailAt: map[string]time.Time{},
 		probeCache:  map[string]probeSnapshot{},
 		jobs:        map[string]*jobState{},
-	}, nil
+	}
+
+	// 初始化调度器V2（支持多账号独立调度）
+	schedulerConfigPath := filepath.Join("state", "scheduler_v2_config.json")
+	s.schedulerV2 = NewSchedulerV2(s, schedulerConfigPath)
+
+	return s, nil
 }
 
 // pendingGet 取待定账号。
@@ -179,6 +188,14 @@ func svcLog(format string, args ...any) {
 }
 
 func (s *Server) Start() error {
+	// 加载并启动调度器V2
+	if err := s.schedulerV2.LoadConfig(); err != nil {
+		return fmt.Errorf("加载调度器配置失败: %w", err)
+	}
+	if err := s.schedulerV2.Start(); err != nil {
+		return fmt.Errorf("启动调度器失败: %w", err)
+	}
+
 	mux := http.NewServeMux()
 
 	// 公开接口
@@ -240,6 +257,13 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/timers", guard(s.handleTimers))
 	mux.HandleFunc("/api/logs", guard(s.handleLogs))
 	mux.HandleFunc("/api/system", guard(s.handleSystem))
+	// 调度器管理接口
+	mux.HandleFunc("/api/scheduler/config", guard(s.handleSchedulerConfig))
+	mux.HandleFunc("/api/scheduler/status", guard(s.handleSchedulerStatus))
+	mux.HandleFunc("/api/scheduler/schedule/add", guard(s.handleSchedulerAddSchedule))
+	mux.HandleFunc("/api/scheduler/schedule/update", guard(s.handleSchedulerUpdateSchedule))
+	mux.HandleFunc("/api/scheduler/schedule/delete", guard(s.handleSchedulerDeleteSchedule))
+	mux.HandleFunc("/api/scheduler/schedule/toggle", guard(s.handleSchedulerToggleSchedule))
 	// PushPlus 通知配置（token 由用户在面板自行填写）
 	mux.HandleFunc("/api/pushplus", guard(s.handlePushPlusGet))
 	mux.HandleFunc("/api/pushplus/save", guard(s.handlePushPlusSave))
@@ -3350,21 +3374,11 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 // handleTimers 返回定时任务信息。
 func (s *Server) handleTimers(w http.ResponseWriter, r *http.Request) {
-	if runtime.GOOS != "linux" {
-		writeJSON(w, map[string]any{
-			"platform": "windows",
-			"note":     "Windows 下由面板进程调度，无 systemd timer",
-			"timers":   []any{},
-		})
-		return
-	}
-
-	txt, err := exec.Command("systemctl", "list-timers", "hwcloud*", "--no-pager", "--all").Output()
-	if err != nil {
-		writeJSON(w, map[string]any{"platform": "linux", "error": err.Error()})
-		return
-	}
-	writeJSON(w, map[string]any{"platform": "linux", "raw": string(txt)})
+	// 现在使用内置调度器V2，不再依赖 systemd timer
+	status := s.schedulerV2.GetStatus()
+	status["platform"] = runtime.GOOS
+	status["note"] = "使用面板内置调度器（支持多账号独立调度）"
+	writeJSON(w, status)
 }
 
 
@@ -4939,4 +4953,136 @@ func (s *Server) handleGitCodeBindState(w http.ResponseWriter, r *http.Request) 
 		"username": res["username"],
 		"binding":  res["binding"],
 	})
+}
+
+// ===== 调度器管理接口 =====
+
+// handleSchedulerConfig 获取或更新调度器配置
+func (s *Server) handleSchedulerConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		config := s.schedulerV2.GetConfig()
+		writeJSON(w, config)
+		return
+	}
+
+	if r.Method == http.MethodPost {
+		var config SchedulerConfigV2
+		if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+			writeJSON(w, map[string]any{"error": "无效的配置格式: " + err.Error()})
+			return
+		}
+
+		if err := s.schedulerV2.UpdateConfig(&config); err != nil {
+			writeJSON(w, map[string]any{"error": "更新配置失败: " + err.Error()})
+			return
+		}
+
+		writeJSON(w, map[string]any{"success": true, "msg": "配置已更新"})
+		return
+	}
+
+	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+}
+
+// handleSchedulerStatus 获取调度器状态
+func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
+	status := s.schedulerV2.GetStatus()
+	writeJSON(w, status)
+}
+
+// handleSchedulerAddSchedule 添加调度
+func (s *Server) handleSchedulerAddSchedule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		TaskName string         `json:"task_name"`
+		Schedule ScheduleConfig `json:"schedule"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"error": "无效的请求格式"})
+		return
+	}
+
+	if err := s.schedulerV2.AddSchedule(req.TaskName, req.Schedule); err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, map[string]any{"success": true, "msg": "调度已添加"})
+}
+
+// handleSchedulerUpdateSchedule 更新调度
+func (s *Server) handleSchedulerUpdateSchedule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		TaskName   string         `json:"task_name"`
+		ScheduleID string         `json:"schedule_id"`
+		Schedule   ScheduleConfig `json:"schedule"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"error": "无效的请求格式"})
+		return
+	}
+
+	if err := s.schedulerV2.UpdateSchedule(req.TaskName, req.ScheduleID, req.Schedule); err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, map[string]any{"success": true, "msg": "调度已更新"})
+}
+
+// handleSchedulerDeleteSchedule 删除调度
+func (s *Server) handleSchedulerDeleteSchedule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		TaskName   string `json:"task_name"`
+		ScheduleID string `json:"schedule_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"error": "无效的请求格式"})
+		return
+	}
+
+	if err := s.schedulerV2.DeleteSchedule(req.TaskName, req.ScheduleID); err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, map[string]any{"success": true, "msg": "调度已删除"})
+}
+
+// handleSchedulerToggleSchedule 切换调度启用状态
+func (s *Server) handleSchedulerToggleSchedule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		TaskName   string `json:"task_name"`
+		ScheduleID string `json:"schedule_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, map[string]any{"error": "无效的请求格式"})
+		return
+	}
+
+	if err := s.schedulerV2.ToggleSchedule(req.TaskName, req.ScheduleID); err != nil {
+		writeJSON(w, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, map[string]any{"success": true, "msg": "调度状态已切换"})
 }
