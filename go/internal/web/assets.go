@@ -18,7 +18,7 @@ import (
 // 现在拆成 static/ 下的三个文件，用 go:embed 嵌进二进制。
 // 构建仍是 `go build ./cmd/hwcloud`，产物仍是单文件，部署方式不变。
 //
-//go:embed static/index.html static/app.css static/app.js
+//go:embed static/*
 var staticFS embed.FS
 
 // staticSub 是去掉 static/ 前缀后的文件树，供 FileServer 使用。
