@@ -337,7 +337,17 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 	fmt.Printf("[aidev-issue] 目标仓库: %s\n", repoURL)
 
 	// 访问仓库的Issues页面
-	issueURL := strings.TrimSuffix(repoURL, "/") + "/issues/new"
+	// 清理URL：移除可能的尾部路径（如 /issues/create, /issues/new 等）
+	// 只保留到仓库根路径，然后统一拼接 /issues/new
+	issueURL := repoURL
+	// 移除常见的尾部路径
+	for _, suffix := range []string{"/issues/create", "/issues/new", "/issues", "/-/issues"} {
+		issueURL = strings.TrimSuffix(issueURL, suffix)
+	}
+	issueURL = strings.TrimSuffix(issueURL, "/") + "/issues/new"
+
+	fmt.Printf("[aidev-issue] Issue创建页面: %s\n", issueURL)
+
 	if _, err := page.Goto(issueURL, playwright.PageGotoOptions{
 		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
 		Timeout:   playwright.Float(60000),
