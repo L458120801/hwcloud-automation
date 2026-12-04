@@ -153,51 +153,97 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 	}
 	page.WaitForTimeout(10000) // 等待页面渲染
 
-	// 尝试找到并点击第一个案例
+	// 尝试找到并点击第一个案例（优化版：更精确的选择器）
 	clicked := false
+	caseTitle := ""
+
 	res, _ := page.Evaluate(`() => {
-		// 查找案例链接或卡片
-		const keywords = ['案例', '实践', 'case', 'practice'];
-		for (const e of document.querySelectorAll('a, div[role=button], button')) {
-			const t = (e.innerText || '').toLowerCase();
-			for (const kw of keywords) {
-				if (t.includes(kw.toLowerCase())) {
-					const rect = e.getBoundingClientRect();
-					if (rect.width > 50 && rect.height > 20) {
-						e.scrollIntoView({block: 'center'});
-						e.click();
-						return {clicked: true, text: e.innerText.slice(0, 50)};
-					}
+		// 优先查找案例详情页链接
+		const selectors = [
+			'a[href*="/case/"]',
+			'a[href*="/practice/"]',
+			'.case-card a',
+			'.practice-item a',
+			'div[class*="case"] a'
+		];
+
+		for (const sel of selectors) {
+			const links = document.querySelectorAll(sel);
+			for (const link of links) {
+				const text = (link.innerText || '').trim();
+				const href = link.href || '';
+
+				// 确保是案例详情链接
+				if (href.includes('/case/') || href.includes('/practice/')) {
+					link.scrollIntoView({block: 'center'});
+					link.click();
+					return {clicked: true, text: text.slice(0, 50), url: href};
 				}
 			}
 		}
+
+		// 如果没找到，尝试通过文本查找
+		const allLinks = document.querySelectorAll('a');
+		for (const link of allLinks) {
+			const text = (link.innerText || '').toLowerCase();
+			if (text.includes('案例') && text.length < 100 && text.length > 2) {
+				const rect = link.getBoundingClientRect();
+				if (rect.width > 50 && rect.height > 20) {
+					link.scrollIntoView({block: 'center'});
+					link.click();
+					return {clicked: true, text: link.innerText.slice(0, 50)};
+				}
+			}
+		}
+
 		return {clicked: false};
 	}`)
+
 	if m, ok := res.(map[string]any); ok {
 		if b, _ := m["clicked"].(bool); b {
 			clicked = true
-			fmt.Printf("[aidev-case] 已点击案例: %v\n", m["text"])
+			if t, ok := m["text"].(string); ok {
+				caseTitle = t
+			}
+			fmt.Printf("[aidev-case] 已点击案例: %v\n", caseTitle)
 		}
 	}
 
-	if clicked {
-		page.WaitForTimeout(5000) // 等待页面跳转
+	if !clicked {
+		return nil, fmt.Errorf("未能找到可点击的案例")
 	}
 
-	// 保持页面打开一段时间（类似鸿蒙浏览）
+	// 等待页面跳转到案例详情页
+	page.WaitForTimeout(8000)
+
+	currentURL := page.URL()
+	fmt.Printf("[aidev-case] 当前页面: %s\n", currentURL)
+
+	// 在案例详情页停留并模拟真实浏览行为（优化版）
 	_ = page.BringToFront()
-	dwell := 40
+	dwell := 90 // 增加到90秒
 	if maxSeconds < dwell {
 		dwell = maxSeconds
 	}
-	fmt.Printf("[aidev-case] 保持页面打开 %d 秒\n", dwell)
-	time.Sleep(time.Duration(dwell) * time.Second)
+
+	fmt.Printf("[aidev-case] 在案例详情页停留 %d 秒，模拟真实浏览\n", dwell)
+
+	// 使用通用的浏览行为模拟函数
+	SimulateHumanBrowsing(page, dwell)
+
+	// 访问成长中心触发状态刷新
+	fmt.Println("[aidev-case] 访问成长中心触发状态刷新")
+	if err := VisitGrowCenterToRefresh(page); err != nil {
+		fmt.Printf("[aidev-case] 警告：状态刷新失败: %v\n", err)
+	}
 
 	return map[string]any{
-		"task_key": aidevDailyCaseView,
-		"done":     true,
-		"clicked":  clicked,
-		"msg":      "已完成AI云原生案例体验",
+		"task_key":   aidevDailyCaseView,
+		"done":       true,
+		"clicked":    clicked,
+		"case_title": caseTitle,
+		"case_url":   currentURL,
+		"msg":        "已完成AI云原生案例体验（详情页浏览90秒+状态刷新）",
 	}, nil
 }
 
@@ -358,11 +404,16 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 		page.WaitForTimeout(5000) // 等待提交完成
 	}
 
+	msg := "未找到提交按钮或提交失败"
+	if submitted {
+		msg = "已提交Issue到AI云原生开发实践中心"
+	}
+
 	return map[string]any{
 		"task_key":  aidevWeeklyIssue,
 		"done":      submitted,
 		"repo_url":  repoURL,
 		"issue_url": page.URL(),
-		"msg":       "已提交Issue到AI云原生开发实践中心",
+		"msg":       msg,
 	}, nil
 }

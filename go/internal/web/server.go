@@ -4695,8 +4695,12 @@ issueStep:
 		svcLog("[weekly] 鸿蒙每周实践失败: %v", err)
 		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": false, "msg": err.Error()})
 	} else if ok, _ := res["ok"].(bool); ok {
-		svcLog("[weekly] 鸿蒙每周实践已启动：环境已就绪")
-		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": true, "msg": "环境已就绪", "detail": res})
+		msg, _ := res["msg"].(string)
+		if msg == "" {
+			msg = "环境已就绪"
+		}
+		svcLog("[weekly] 鸿蒙每周实践完成: %s", msg)
+		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": true, "msg": msg, "detail": res})
 	} else {
 		msg, _ := res["msg"].(string)
 		svcLog("[weekly] 鸿蒙每周实践未完成: %s", msg)
