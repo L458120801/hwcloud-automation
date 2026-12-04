@@ -812,6 +812,26 @@ func runHarmonyStarBrowserInner(sess *huawei.Session, stateDir string, headless 
 				fmt.Printf("[star] ✓ 已将仓库 %s 添加到本地记录\n", cand.RepoPath)
 			}
 
+			// 访问成长中心触发状态刷新
+			fmt.Println("[star] 访问华为云成长中心触发状态刷新")
+			hwBr, hwCtx, err := browser.NewHuaweiContext(pw, headless)
+			if err != nil {
+				fmt.Printf("[star] 警告：创建华为云上下文失败: %v\n", err)
+			} else {
+				defer hwBr.Close()
+				defer hwCtx.Close()
+				hwPage, err := hwCtx.NewPage()
+				if err != nil {
+					fmt.Printf("[star] 警告：创建华为云页面失败: %v\n", err)
+				} else {
+					if err := VisitGrowCenterToRefresh(hwPage); err != nil {
+						fmt.Printf("[star] 警告：状态刷新失败: %v\n", err)
+					} else {
+						fmt.Println("[star] ✓ 状态刷新完成")
+					}
+				}
+			}
+
 			return map[string]any{
 				"task_key":   "gitcode-star",
 				"completed":  true,
@@ -832,6 +852,26 @@ func runHarmonyStarBrowserInner(sess *huawei.Session, stateDir string, headless 
 			fmt.Printf("[star] 警告：保存已star仓库记录失败: %v\n", err)
 		} else {
 			fmt.Printf("[star] ✓ 已将仓库 %s 添加到本地记录\n", cand.RepoPath)
+		}
+
+		// 访问成长中心触发状态刷新
+		fmt.Println("[star] 访问华为云成长中心触发状态刷新")
+		hwBr, hwCtx, err := browser.NewHuaweiContext(pw, headless)
+		if err != nil {
+			fmt.Printf("[star] 警告：创建华为云上下文失败: %v\n", err)
+		} else {
+			defer hwBr.Close()
+			defer hwCtx.Close()
+			hwPage, err := hwCtx.NewPage()
+			if err != nil {
+				fmt.Printf("[star] 警告：创建华为云页面失败: %v\n", err)
+			} else {
+				if err := VisitGrowCenterToRefresh(hwPage); err != nil {
+					fmt.Printf("[star] 警告：状态刷新失败: %v\n", err)
+				} else {
+					fmt.Println("[star] ✓ 状态刷新完成")
+				}
+			}
 		}
 
 		return map[string]any{

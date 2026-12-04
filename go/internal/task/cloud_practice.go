@@ -267,6 +267,16 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 		msg = "环境已就绪，但项目未在10分钟内完成编译（可能仍在进行中，请稍后在成长中心确认）"
 	}
 
+	// 访问成长中心触发状态刷新（仅在任务完成时）
+	if ready && projectComplete {
+		fmt.Println("[cloud-practice] 访问华为云成长中心触发状态刷新")
+		if err := VisitGrowCenterToRefresh(page); err != nil {
+			fmt.Printf("[cloud-practice] 警告：状态刷新失败: %v\n", err)
+		} else {
+			fmt.Println("[cloud-practice] ✓ 状态刷新完成")
+		}
+	}
+
 	out := map[string]any{
 		"ok":                ready && projectComplete,
 		"agreed":            agreed,

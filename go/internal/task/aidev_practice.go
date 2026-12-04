@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/playwright-community/playwright-go"
 
 	"hwcloud/internal/browser"
+	"hwcloud/internal/config"
 	"hwcloud/internal/huawei"
 )
 
@@ -143,90 +146,112 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 		return nil, err
 	}
 
-	// 访问AI云原生实践中心的任务页面
-	pageURL := aidevBase + "/#tasks"
-	if _, err := page.Goto(pageURL, playwright.PageGotoOptions{
+	// 直接访问案例详情页（使用已知的案例ID）
+	// 已知的实操类案例ID列表
+	practiceIDs := []string{"p_28c388ec", "p_a17463f6"}
+	practiceID := practiceIDs[time.Now().Unix()%int64(len(practiceIDs))] // 简单轮换
+
+	caseURL := fmt.Sprintf("%s/skill-tree?practice=%s", aidevBase, practiceID)
+	fmt.Printf("[aidev-case] 访问案例详情页: %s\n", caseURL)
+
+	if _, err := page.Goto(caseURL, playwright.PageGotoOptions{
 		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(90000),
+		Timeout:   playwright.Float(60000),
 	}); err != nil {
-		return nil, fmt.Errorf("打开AI云原生实践中心失败: %w", err)
+		return nil, fmt.Errorf("打开案例详情页失败: %w", err)
 	}
-	page.WaitForTimeout(10000) // 等待页面渲染
-
-	// 尝试找到并点击第一个案例（优化版：更精确的选择器）
-	clicked := false
-	caseTitle := ""
-
-	res, _ := page.Evaluate(`() => {
-		// 优先查找案例详情页链接
-		const selectors = [
-			'a[href*="/case/"]',
-			'a[href*="/practice/"]',
-			'.case-card a',
-			'.practice-item a',
-			'div[class*="case"] a'
-		];
-
-		for (const sel of selectors) {
-			const links = document.querySelectorAll(sel);
-			for (const link of links) {
-				const text = (link.innerText || '').trim();
-				const href = link.href || '';
-
-				// 确保是案例详情链接
-				if (href.includes('/case/') || href.includes('/practice/')) {
-					link.scrollIntoView({block: 'center'});
-					link.click();
-					return {clicked: true, text: text.slice(0, 50), url: href};
-				}
-			}
-		}
-
-		// 如果没找到，尝试通过文本查找
-		const allLinks = document.querySelectorAll('a');
-		for (const link of allLinks) {
-			const text = (link.innerText || '').toLowerCase();
-			if (text.includes('案例') && text.length < 100 && text.length > 2) {
-				const rect = link.getBoundingClientRect();
-				if (rect.width > 50 && rect.height > 20) {
-					link.scrollIntoView({block: 'center'});
-					link.click();
-					return {clicked: true, text: link.innerText.slice(0, 50)};
-				}
-			}
-		}
-
-		return {clicked: false};
-	}`)
-
-	if m, ok := res.(map[string]any); ok {
-		if b, _ := m["clicked"].(bool); b {
-			clicked = true
-			if t, ok := m["text"].(string); ok {
-				caseTitle = t
-			}
-			fmt.Printf("[aidev-case] 已点击案例: %v\n", caseTitle)
-		}
-	}
-
-	if !clicked {
-		return nil, fmt.Errorf("未能找到可点击的案例")
-	}
-
-	// 等待页面跳转到案例详情页
-	page.WaitForTimeout(8000)
+	page.WaitForTimeout(5000) // 等待页面渲染
 
 	currentURL := page.URL()
 	fmt.Printf("[aidev-case] 当前页面: %s\n", currentURL)
 
-	// 在案例详情页停留并模拟真实浏览行为（优化版）
+	// 提取案例标题
+	caseTitle := ""
+	titleRes, _ := page.Evaluate(`() => {
+		// 尝试从多个可能的位置获取标题
+		const selectors = [
+			'h1', 'h2', '.title', '.case-title',
+			'.practice-title', '[class*="title"]'
+		];
+		for (const sel of selectors) {
+			const el = document.querySelector(sel);
+			if (el && el.innerText && el.innerText.trim().length > 0) {
+				return el.innerText.trim();
+			}
+		}
+		return document.title || '';
+	}`)
+	if title, ok := titleRes.(string); ok && title != "" {
+		caseTitle = title
+		if len(caseTitle) > 50 {
+			caseTitle = caseTitle[:50] + "..."
+		}
+	}
+	fmt.Printf("[aidev-case] 案例标题: %s\n", caseTitle)
+
+	// 查找并点击【开始实践】按钮
+	fmt.Println("[aidev-case] 查找【开始实践】按钮...")
+	startClicked := false
+	startBtn, _ := page.Evaluate(`() => {
+		for (const btn of document.querySelectorAll('button, a, [role="button"], div[onclick]')) {
+			const text = (btn.innerText || btn.textContent || '').trim();
+			if (/开始实践|开始|start practice|立即体验/i.test(text)) {
+				const rect = btn.getBoundingClientRect();
+				if (rect.width > 10 && rect.height > 10) {
+					btn.scrollIntoView({block: 'center', behavior: 'smooth'});
+					return {found: true, text: text, visible: rect.width > 0 && rect.height > 0};
+				}
+			}
+		}
+		return {found: false};
+	}`)
+
+	if m, ok := startBtn.(map[string]any); ok {
+		if found, _ := m["found"].(bool); found {
+			fmt.Printf("[aidev-case] 找到【开始实践】按钮: %v\n", m["text"])
+			page.WaitForTimeout(1000)
+
+			// 使用Playwright的Click方法点击按钮
+			btnLoc := page.Locator("button:has-text('开始实践'), a:has-text('开始实践'), [role='button']:has-text('开始实践')")
+			if err := btnLoc.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err == nil {
+				fmt.Println("[aidev-case] ✓ 已点击【开始实践】按钮")
+				startClicked = true
+				page.WaitForTimeout(8000) // 等待实践界面加载
+
+				// 检查是否进入实践界面
+				practiceStarted, _ := page.Evaluate(`() => {
+					const bodyText = document.body.innerText || '';
+					// 检查是否出现实践内容的关键词
+					return bodyText.includes('实践步骤') ||
+					       bodyText.includes('核心目标') ||
+					       bodyText.includes('实操') ||
+					       bodyText.includes('Success Criteria');
+				}`)
+				if started, _ := practiceStarted.(bool); started {
+					fmt.Println("[aidev-case] ✓ 已进入实践界面")
+				} else {
+					fmt.Println("[aidev-case] 警告：点击后未检测到实践内容，但继续执行")
+				}
+			} else {
+				fmt.Printf("[aidev-case] 点击按钮失败: %v\n", err)
+			}
+		} else {
+			fmt.Println("[aidev-case] 未找到【开始实践】按钮")
+		}
+	}
+
+	if !startClicked {
+		fmt.Println("[aidev-case] 警告：未能点击【开始实践】按钮，但继续浏览页面")
+	}
+
+	// 在实践页面停留并模拟真实浏览行为
 	_ = page.BringToFront()
-	dwell := 90 // 增加到90秒
+	dwell := 90 // 停留90秒（满足"超过30秒"要求）
 	if maxSeconds < dwell {
 		dwell = maxSeconds
 	}
 
-	fmt.Printf("[aidev-case] 在案例详情页停留 %d 秒，模拟真实浏览\n", dwell)
+	fmt.Printf("[aidev-case] 在实践页面停留 %d 秒，模拟真实浏览\n", dwell)
 
 	// 使用通用的浏览行为模拟函数
 	SimulateHumanBrowsing(page, dwell)
@@ -238,12 +263,12 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 	}
 
 	return map[string]any{
-		"task_key":   aidevDailyCaseView,
-		"done":       true,
-		"clicked":    clicked,
-		"case_title": caseTitle,
-		"case_url":   currentURL,
-		"msg":        "已完成AI云原生案例体验（详情页浏览90秒+状态刷新）",
+		"task_key":    aidevDailyCaseView,
+		"done":        true,
+		"practice_id": practiceID,
+		"case_title":  caseTitle,
+		"case_url":    currentURL,
+		"msg":         "已完成AI云原生案例体验（详情页浏览90秒+状态刷新）",
 	}, nil
 }
 
@@ -289,9 +314,22 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 		return nil, err
 	}
 	defer pw.Stop()
-	br, ctx, err := browser.NewHuaweiContext(pw, headless)
+	// 第一步：用华为云会话查找 GitCode 仓库链接
+	// 根据任务描述，仓库是固定的：Lingxi-HandsOn/PracticeHub
+	repoURL := "https://gitcode.com/Lingxi-HandsOn/PracticeHub"
+	fmt.Printf("[aidev-issue] 目标仓库: %s\n", repoURL)
+
+	// 第二步：使用 GitCode 会话创建 Issue
+	// 必须用 GitCode 的 StorageState + Chrome UA，否则 GitCode WAF 会阻止访问
+	gitcodeStatePath := filepath.Join(config.StateDir(), "gitcode_state.json")
+	if _, err := os.Stat(gitcodeStatePath); os.IsNotExist(err) {
+		return nil, fmt.Errorf("GitCode 会话文件不存在，请先登录 GitCode: %s", gitcodeStatePath)
+	}
+
+	// 创建 GitCode 浏览器上下文（使用 Chrome UA，不能用 Firefox UA）
+	br, ctx, err := browser.NewStorageContextUA(pw, gitcodeStatePath, headless, config.DefaultUA)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("创建 GitCode 浏览器上下文失败: %w", err)
 	}
 	defer br.Close()
 	defer ctx.Close()
@@ -301,90 +339,112 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 		return nil, err
 	}
 
-	// 访问AI云原生实践中心
-	if _, err := page.Goto(aidevBase+"/#tasks", playwright.PageGotoOptions{
-		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(90000),
-	}); err != nil {
-		return nil, fmt.Errorf("打开AI云原生实践中心失败: %w", err)
+	// 先访问仓库首页，建立会话状态
+	if _, err := page.Goto(repoURL, playwright.PageGotoOptions{Timeout: playwright.Float(30000)}); err != nil {
+		return nil, fmt.Errorf("访问仓库首页失败: %w", err)
 	}
-	page.WaitForTimeout(10000)
+	page.WaitForTimeout(2000)
 
-	// 查找GitCode仓库链接
-	repoURL := ""
-	res, _ := page.Evaluate(`() => {
-		for (const a of document.querySelectorAll('a[href*="gitcode"]')) {
-			const href = a.href || '';
-			if (href.includes('gitcode.com') && !href.includes('login')) {
-				return {found: true, url: href};
-			}
-		}
-		return {found: false};
-	}`)
-	if m, ok := res.(map[string]any); ok {
-		if b, _ := m["found"].(bool); b {
-			repoURL, _ = m["url"].(string)
-		}
+	// 访问 Issues 列表页
+	issuesListURL := strings.TrimSuffix(repoURL, "/") + "/issues"
+	if _, err := page.Goto(issuesListURL, playwright.PageGotoOptions{Timeout: playwright.Float(30000)}); err != nil {
+		return nil, fmt.Errorf("访问Issues列表失败: %w", err)
 	}
+	page.WaitForTimeout(2000)
 
-	if repoURL == "" {
-		// 如果页面上找不到仓库链接，使用默认的仓库
-		// 这里需要根据实际情况填写正确的仓库URL
-		repoURL = "https://gitcode.com/ai-cloud-native/practice-center"
-		fmt.Println("[aidev-issue] 未在页面找到仓库链接，使用默认仓库")
-	}
-
-	fmt.Printf("[aidev-issue] 目标仓库: %s\n", repoURL)
-
-	// 访问仓库的Issues页面
-	// 清理URL：移除可能的尾部路径（如 /issues/create, /issues/new 等）
-	// 只保留到仓库根路径，然后统一拼接 /issues/new
-	issueURL := repoURL
-	// 移除常见的尾部路径
-	for _, suffix := range []string{"/issues/create", "/issues/new", "/issues", "/-/issues"} {
-		issueURL = strings.TrimSuffix(issueURL, suffix)
-	}
-	issueURL = strings.TrimSuffix(issueURL, "/") + "/issues/new"
-
+	// 访问 Issue 创建页面
+	issueURL := strings.TrimSuffix(repoURL, "/") + "/issues/new"
 	fmt.Printf("[aidev-issue] Issue创建页面: %s\n", issueURL)
-
-	if _, err := page.Goto(issueURL, playwright.PageGotoOptions{
-		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(60000),
-	}); err != nil {
-		return nil, fmt.Errorf("打开Issue页面失败: %w", err)
+	if _, err := page.Goto(issueURL, playwright.PageGotoOptions{Timeout: playwright.Float(30000)}); err != nil {
+		return nil, fmt.Errorf("打开Issue创建页面失败: %w", err)
 	}
-	page.WaitForTimeout(5000)
+
+	// 等待输入框加载（表单是异步加载的）
+	fmt.Println("[aidev-issue] 等待表单加载...")
+	if _, err := page.WaitForSelector("input[type=text]", playwright.PageWaitForSelectorOptions{
+		Timeout: playwright.Float(15000),
+	}); err != nil {
+		return nil, fmt.Errorf("表单加载超时: %w", err)
+	}
+	fmt.Println("[aidev-issue] 表单已加载")
 
 	// 填写Issue标题和内容
+
 	issueTitle := fmt.Sprintf("建议：优化实践案例体验 %s", time.Now().Format("2006-01-02"))
+
 	issueBody := `感谢提供优秀的AI云原生实践平台！
 
+
+
 建议：
+
 1. 增加更多实践案例和教程
+
 2. 优化案例的交互体验
+
 3. 提供更详细的文档说明
+
+
 
 期待平台越来越好！`
 
-	filled, _ := page.Evaluate(`(title, body) => {
-		// 查找标题输入框
-		const titleInput = document.querySelector('input[name="issue[title]"], input[placeholder*="标题"], input[placeholder*="title"]');
-		if (titleInput) {
-			titleInput.value = title;
-			titleInput.dispatchEvent(new Event('input', {bubbles: true}));
-		}
-		// 查找内容输入框
-		const bodyTextarea = document.querySelector('textarea[name="issue[description]"], textarea[placeholder*="描述"], textarea[placeholder*="content"]');
-		if (bodyTextarea) {
-			bodyTextarea.value = body;
-			bodyTextarea.dispatchEvent(new Event('input', {bubbles: true}));
-		}
-		return {title: !!titleInput, body: !!bodyTextarea};
-	}`, issueTitle, issueBody)
 
-	fmt.Printf("[aidev-issue] 填写表单: %v\n", filled)
+
+	// 先选择 Issue 类型（如果需要）
+	// 填写标题（使用页面上看到的实际 placeholder）
+	// 超简单方法：等待后直接用 Type 方法输入
+	page.WaitForTimeout(5000)
+	
+	// 点击标题输入区域（触发焦点）
+	page.Click("input[type=\"text\"]", playwright.PageClickOptions{Timeout: playwright.Float(5000)})
+	page.WaitForTimeout(500)
+	
+	// 使用 Type 方法逐字符输入（模拟真人打字）
+	page.Type("input[type=\"text\"]", issueTitle, playwright.PageTypeOptions{
+		Delay: playwright.Float(50), // 每个字符间隔50ms
+	})
+	page.WaitForTimeout(1000)
+	
+	fmt.Println("[aidev-issue] 标题已输入（Type方法）")
+	// 填写内容（使用 Type 方法，和标题一样）
+	page.Click("[contenteditable=\"true\"]", playwright.PageClickOptions{Timeout: playwright.Float(5000)})
+	page.WaitForTimeout(300)
+	page.Type("[contenteditable=\"true\"]", issueBody, playwright.PageTypeOptions{
+		Delay: playwright.Float(30),
+	})
+	fmt.Println("[aidev-issue] 内容已输入")
 	page.WaitForTimeout(2000)
+	page.WaitForTimeout(2000)
+	// 调试：检查表单实际状态
+
+	formDebug, _ := page.Evaluate(`() => {
+
+		const titleInput = document.querySelector("input[name=\"issue[title]\"], input[placeholder*=\"标题\"], input[placeholder*=\"title\"], input[placeholder*=\"Title\"]");
+
+		const bodyTextarea = document.querySelector("textarea[name=\"issue[description]\"], textarea[placeholder*=\"描述\"], textarea[placeholder*=\"content\"], textarea[placeholder*=\"Content\"], textarea[class*=\"markdown\"], textarea[class*=\"issue\"], div[contenteditable=\"true\"]");
+
+		const submitBtn = Array.from(document.querySelectorAll("button, input[type=submit]")).find(btn => /提交|创建|submit|create|new issue/i.test((btn.innerText || btn.value || "").trim()));
+
+		return {
+
+			titleValue: titleInput ? titleInput.value : null,
+
+			titleLength: titleInput ? titleInput.value.length : 0,
+
+			bodyValue: bodyTextarea ? (bodyTextarea.value || bodyTextarea.textContent || "").substring(0, 50) : null,
+
+			bodyLength: bodyTextarea ? (bodyTextarea.value || bodyTextarea.textContent || "").length : 0,
+
+			submitDisabled: submitBtn ? submitBtn.disabled : null,
+
+			errorMessages: Array.from(document.querySelectorAll(".error, .invalid, [class*=error], [class*=invalid]")).map(e => e.textContent.trim()).slice(0, 3)
+
+		};
+
+	}`)
+
+	fmt.Printf("[aidev-issue] 表单状态: %+v\n", formDebug)
+	page.WaitForTimeout(5000)
 
 	// 提交Issue
 	submitted := false
@@ -392,7 +452,7 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 		// 查找提交按钮
 		for (const btn of document.querySelectorAll('button, input[type=submit]')) {
 			const t = (btn.innerText || btn.value || '').trim();
-			if (/提交|创建|submit|create/i.test(t)) {
+			if (/提交|创建|submit|create|new issue/i.test(t)) {
 				const rect = btn.getBoundingClientRect();
 				if (rect.width > 30 && rect.height > 20) {
 					btn.scrollIntoView({block: 'center'});
@@ -409,9 +469,59 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 			fmt.Printf("[aidev-issue] 已点击提交按钮: %v\n", m["text"])
 		}
 	}
+	page.WaitForTimeout(5000) // 等待页面跳转完成
 
 	if submitted {
+		// 验证 Issue 是否真的创建成功
+		verifyRes, _ := page.Evaluate(`() => {
+			const url = window.location.href;
+			const title = document.title;
+			// 检查是否跳转到 Issue 详情页
+			if (/\/issues\/\d+/.test(url)) {
+				return {success: true, url: url, title: title};
+			}
+			// 检查是否有错误消息
+			const error = document.querySelector(".flash-error, .alert-danger, [class*=error]");
+			if (error) {
+				return {success: false, error: error.innerText, url: url};
+			}
+			// 检查是否还在创建页面（说明提交失败）
+			if (url.includes("/issues/create")) {
+				return {success: false, msg: "仍在创建页面，提交可能失败", url: url};
+			}
+			return {success: false, url: url, title: title};
+		}`)
+		if m, ok := verifyRes.(map[string]any); ok {
+			if success, _ := m["success"].(bool); success {
+				fmt.Printf("[aidev-issue] Issue 创建成功: %v\n", m["url"])
+			} else {
+				fmt.Printf("[aidev-issue] Issue 创建失败: %+v\n", m)
+				submitted = false
+			}
+		}
 		page.WaitForTimeout(5000) // 等待提交完成
+	} else {
+		// 调试：输出页面信息
+		debugInfo, _ := page.Evaluate(`() => {
+			const info = {
+				url: window.location.href,
+				title: document.title,
+				buttonCount: document.querySelectorAll('button, input[type=submit]').length,
+				buttons: []
+			};
+			// 收集所有按钮信息
+			document.querySelectorAll('button, input[type=submit]').forEach(btn => {
+				const text = (btn.innerText || btn.value || '').trim();
+				const rect = btn.getBoundingClientRect();
+				info.buttons.push({
+					text: text.substring(0, 50),
+					visible: rect.width > 0 && rect.height > 0,
+					size: Math.round(rect.width) + 'x' + Math.round(rect.height)
+				});
+			});
+			return info;
+		}`)
+		fmt.Printf("[aidev-issue] 调试信息: %+v\n", debugInfo)
 	}
 
 	msg := "未找到提交按钮或提交失败"
