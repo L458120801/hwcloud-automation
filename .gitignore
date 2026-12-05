@@ -49,7 +49,8 @@ gitcode_state.json
 .DS_Store
 
 # 数据文件
-data/
+data/*
+!data/issue_feature.md
 *.db
 *.sqlite
 

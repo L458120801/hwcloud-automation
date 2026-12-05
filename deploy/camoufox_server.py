@@ -525,15 +525,14 @@ class Session:
     async def _detect(self):
         """判断当前是什么验证。
 
-        顺序很重要：短信优先。
+        顺序很重要：短信优先于选账号。
+        选择账号后，华为有时会保留底层的“请选择登录账号”文案，
+        同时在上方弹出短信验证框。先匹配选账号会再次点击底层卡片，
+        最终误判失败并关闭浏览器。
         滑块通过后「请完成安全验证」的 DOM 可能还残留一会儿，
         先判 slider 会把已经过了的状态误判成还需要滑块。
         """
         probes = [
-            # 选账号：手机号匹配到多个账号时出现（必须先选账号再验证）。
-            # 放最前面优先判：这页没有滑块/短信文案，但不先判会被误判成 none
-            # （免验证），直接去 CAS 换票 -> 缺少 SSOTGC/CASTGC。
-            ("select_account", "请选择登录账号"),
             # 双重验证（MFA）。华为的文案有好几种，实测 2026-11：
             #   弹窗标题「身份验证」
             #   正文「您已开启双重验证，为了您的账号安全，请进行身份验证。」
@@ -546,6 +545,9 @@ class Session:
             ("sms", "验证码"),
             # 老文案，保留兼容
             ("sms", "需要验证您的身份"),
+            # 选账号：手机号匹配到多个账号时出现（必须先选账号再验证）。
+            # 放在短信之后：短信弹窗可能覆盖在选账号页上，而底层文案仍在 DOM 中。
+            ("select_account", "请选择登录账号"),
             ("slider", "请完成安全验证"),
             ("slider", "向右拖动滑块填充拼图"),
         ]
@@ -693,18 +695,27 @@ class Session:
     async def _resolve_select_account(self, kind):
         """处理选账号页（最多尝试 2 次）。
         返回 (new_kind, ok)。ok=False 表示选账号页出现但没找到个人认证卡片，
-        或 2 次后还在选账号页（选择没生效），调用方应明确失败，别去 finish()。"""
-        for _attempt in range(2):
+        或 2 次后还在选账号页（选择没生效），调用方应明确失败，别去 finish()。
+        点击账号后最多等待 10 秒，让短信弹窗有时间出现；期间不会重复点击账号。"""
+        for attempt in range(2):
             if kind != "select_account":
                 return kind, True
             if not await self._select_account():
                 return kind, False
-            await self.page.wait_for_timeout(2000)
-            kind = await self._detect()
-            log(f"[{self.phone}] 选账号后类型: {kind}")
-        if kind == "select_account":
-            return kind, False
-        return kind, True
+            for _poll in range(20):
+                await self.page.wait_for_timeout(500)
+                # 如果短信请求已经发出，即使页面检测仍被底层选账号文案干扰，
+                # 也应保留当前浏览器并进入短信验证流程。
+                if self.sms_requests:
+                    log(f"[{self.phone}] 选账号后检测到短信请求，继续短信验证")
+                    return "sms", True
+                kind = await self._detect()
+                if kind != "select_account":
+                    log(f"[{self.phone}] 选账号后类型: {kind}")
+                    return kind, True
+            log(f"[{self.phone}] 选账号后等待 10 秒仍停留在选账号页"
+                f"（第 {attempt + 1}/2 次）")
+        return kind, False
 
     async def _solve_slider(self):
         """自动过易盾拼图滑块。"""

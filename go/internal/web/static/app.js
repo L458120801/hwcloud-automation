@@ -1720,6 +1720,7 @@ async function showVnc(mode){
       const qs = [];
       if(d.password) qs.push('password=' + encodeURIComponent(d.password));
       qs.push('autoconnect=1', 'resize=scale', 'reconnect=1', 'reconnect_delay=2000');
+      qs.push('ticket_api=' + encodeURIComponent('/api/vnc/ws-ticket'));
       url += (url.indexOf('?') >= 0 ? '&' : '?') + qs.join('&');
       $('vncWebBtn').href = url;
       $('vncSep').hidden = false;

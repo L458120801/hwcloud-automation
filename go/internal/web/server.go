@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -34,6 +36,9 @@ type Server struct {
 	auth    *auth
 	addr    string
 	pending map[string]pendingAccount // 已验密码但还没登录成功的账号
+
+	vncTicketMu sync.Mutex
+	vncTickets  map[string]time.Time
 
 	// 自动账密登录的并发控制。
 	// loginMu 串行化整次登录：Camoufox 是单实例服务，同账号并发登录会互相踢掉。
@@ -76,8 +81,8 @@ type jobState struct {
 	Name    string         `json:"name"`
 	Label   string         `json:"label"`
 	Running bool           `json:"running"`
-	Step    string         `json:"step"`      // 当前在做什么
-	Result  map[string]any `json:"result"`    // 最终结果
+	Step    string         `json:"step"`   // 当前在做什么
+	Result  map[string]any `json:"result"` // 最终结果
 	Error   string         `json:"error"`
 	Started time.Time      `json:"started"`
 	Ended   time.Time      `json:"ended"`
@@ -104,6 +109,7 @@ func NewServer(addr string) (*Server, error) {
 		auth:        newAuth(),
 		addr:        addr,
 		pending:     map[string]pendingAccount{},
+		vncTickets:  map[string]time.Time{},
 		loginFailAt: map[string]time.Time{},
 		probeCache:  map[string]probeSnapshot{},
 		jobs:        map[string]*jobState{},
@@ -239,6 +245,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/accounts/gitcode/bindstate", guard(s.handleGitCodeBindState))
 	mux.HandleFunc("/api/accounts/run", guard(s.handleRunTask))
 	mux.HandleFunc("/api/vnc", guard(s.handleVNCInfo))
+	mux.HandleFunc("/api/vnc/ws-ticket", guard(s.handleVNCWSTicket))
 	// noVNC 反向代理：浏览器直接打开 /vnc/ 就能操作服务器桌面。
 	//
 	// 为什么走面板代理而不是直接暴露 6080：
@@ -252,7 +259,7 @@ func (s *Server) Start() error {
 	// initSetting('path','websockify')，它是相对 **站点根** 解析的，
 	// 不是相对当前页面）。页面挂在 /vnc/ 下时，它仍然去连
 	// ws://<host>/websockify，所以根路径必须也代理一份。
-	mux.Handle("/websockify", guard(s.handleNoVNC))
+	mux.HandleFunc("/websockify", s.handleVNCWebSocket)
 	mux.HandleFunc("/api/jobs", guard(s.handleJobs))
 	mux.HandleFunc("/api/timers", guard(s.handleTimers))
 	mux.HandleFunc("/api/logs", guard(s.handleLogs))
@@ -702,7 +709,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, map[string]any{
-		"ok": true,
+		"ok":      true,
 		"pending": true,
 		"account": map[string]any{
 			"id": id, "phone": req.Phone, "trusted": false,
@@ -848,8 +855,8 @@ func (s *Server) handleAccountAutoKeepAlive(w http.ResponseWriter, r *http.Reque
 
 // 从 map[string]any 里安全取值的小工具。
 // 直接写 v, _ := m["k"].(T) 到处都是，容易漏判 nil 造成误报。
-func boolOf(v any) bool   { b, _ := v.(bool); return b }
-func strOf(v any) string  { s, _ := v.(string); return s }
+func boolOf(v any) bool  { b, _ := v.(bool); return b }
+func strOf(v any) string { s, _ := v.(string); return s }
 
 // looksLikeSessionExpired 判断 GitCode 错误是否为会话过期。
 //
@@ -1137,7 +1144,6 @@ func (s *Server) handleManualLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "username": username})
 }
 
-
 // handleSetPassword 只保存账号密码（不登录）。
 //
 // 背景：手动登录是在 VNC 浏览器里输密码，面板拿不到，存不下来；
@@ -1181,7 +1187,6 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 	svcLog("[set-password] %s 密码已保存", id)
 	writeJSON(w, map[string]any{"ok": true})
 }
-
 
 // taskLabel 把任务名转成中文，用于日志和错误提示。
 // 与前端 index.go 里的 TASK_LABELS 保持一致。
@@ -1902,8 +1907,8 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 							return map[string]any{"error": e.Error()}
 						}
 						return map[string]any{
-							"ok":    true,
-							"msg":   "作品已发布：" + r.WorkName,
+							"ok":  true,
+							"msg": "作品已发布：" + r.WorkName,
 							"steps": []map[string]any{{"name": "作品发布", "ok": true,
 								"msg": r.WorkURL, "detail": r}},
 						}
@@ -1983,11 +1988,11 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 			lines = append(lines, mark+" "+l+"："+clipStr(r.Msg, 80))
 		}
 		s.finishJob(jobID, map[string]any{
-			"label":   "全部 · " + taskLabel(name),
-			"ok":      succeeded == len(results),
-			"msg":     summary,
+			"label":    "全部 · " + taskLabel(name),
+			"ok":       succeeded == len(results),
+			"msg":      summary,
 			"accounts": results,
-			"lines":   lines,
+			"lines":    lines,
 		}, func() string {
 			if succeeded == len(results) {
 				return ""
@@ -2021,7 +2026,6 @@ func clipStr(s string, n int) string {
 	}
 	return string(r[:n]) + "…"
 }
-
 
 // handleJobs 返回最近的任务状态，供前端轮询。
 //
@@ -2174,7 +2178,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 				id, taskLabel(name), ok, msg)
 			if !ok {
 				writeJSON(w, map[string]any{
-					"error": "账号离线，自动登录失败：" + msg,
+					"error":             "账号离线，自动登录失败：" + msg,
 					"auto_login_failed": true,
 				})
 				return
@@ -2378,11 +2382,11 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			if perr != nil {
 				if e, ok := cachedPointsEntry(id); ok {
 					writeJSON(w, map[string]any{
-						"beans":    e.Points,
-						"username": "",
-						"stale":    true,
+						"beans":     e.Points,
+						"username":  "",
+						"stale":     true,
 						"cached_at": e.At.Format("2006-01-02 15:04"),
-						"msg":      "现查失败（" + perr.Error() + "），显示 " + e.At.Format("01-02 15:04") + " 的缓存值",
+						"msg":       "现查失败（" + perr.Error() + "），显示 " + e.At.Format("01-02 15:04") + " 的缓存值",
 					})
 					return
 				}
@@ -2429,17 +2433,17 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 						limit = *t.TaskLimit
 					}
 					list = append(list, map[string]any{
-						"title":        t.Title,
-						"tag":          t.TaskTag,
-						"cycle":        t.CycleType,
-						"degree":       cycleDegree(t.CycleType),
-						"bonus":        t.Points,
-						"done":         done,
-						"times":        completed,
-						"limit":        limit,
-						"url":          t.URL,
-						"description":  t.Description,
-						"category":     t.CategoryName,
+						"title":       t.Title,
+						"tag":         t.TaskTag,
+						"cycle":       t.CycleType,
+						"degree":      cycleDegree(t.CycleType),
+						"bonus":       t.Points,
+						"done":        done,
+						"times":       completed,
+						"limit":       limit,
+						"url":         t.URL,
+						"description": t.Description,
+						"category":    t.CategoryName,
 					})
 				}
 				writeJSON(w, map[string]any{"tasks": list, "backend": "grow-new"})
@@ -2455,7 +2459,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			writeJSON(w, map[string]any{
-				"error": "读取会话失败：" + gerr.Error(),
+				"error":   "读取会话失败：" + gerr.Error(),
 				"backend": "grow-new",
 			})
 			return
@@ -2841,6 +2845,11 @@ func (s *Server) handleNoVNC(w http.ResponseWriter, r *http.Request) {
 	}
 	target.Path = path
 	target.RawQuery = r.URL.RawQuery
+	if path == "/websockify" && target.RawQuery != "" {
+		query := r.URL.Query()
+		query.Del("ticket") // 票据仅由面板校验，不传给 websockify。
+		target.RawQuery = query.Encode()
+	}
 	// 首页默认自动连接 + 自适应缩放，省得用户再点一次「连接」
 	if path == "/vnc.html" && target.RawQuery == "" {
 		target.RawQuery = "autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000"
@@ -2868,6 +2877,100 @@ func (s *Server) handleNoVNC(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
+const vncWSTicketTTL = time.Minute
+
+// handleVNCWSTicket 为已登录会话签发短时、一次性的 WebSocket 票据。
+func (s *Server) handleVNCWSTicket(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONStatus(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	ticket, err := s.issueVNCWSTicket()
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": "无法生成 VNC 连接票据"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	writeJSON(w, map[string]any{"ticket": ticket, "expires_in": int(vncWSTicketTTL.Seconds())})
+}
+
+func (s *Server) issueVNCWSTicket() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(raw[:])
+	now := time.Now()
+	expires := now.Add(vncWSTicketTTL)
+
+	s.vncTicketMu.Lock()
+	if s.vncTickets == nil {
+		s.vncTickets = map[string]time.Time{}
+	}
+	for value, expiry := range s.vncTickets {
+		if !now.Before(expiry) {
+			delete(s.vncTickets, value)
+		}
+	}
+	s.vncTickets[ticket] = expires
+	s.vncTicketMu.Unlock()
+	return ticket, nil
+}
+
+func (s *Server) consumeVNCWSTicket(ticket string) bool {
+	if ticket == "" {
+		return false
+	}
+	now := time.Now()
+	s.vncTicketMu.Lock()
+	defer s.vncTicketMu.Unlock()
+	expires, ok := s.vncTickets[ticket]
+	if !ok {
+		return false
+	}
+	delete(s.vncTickets, ticket)
+	return now.Before(expires)
+}
+
+// handleVNCWebSocket 先接受有效会话 Cookie；HTTP 下则只允许 WebSocket 握手使用票据。
+func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
+	if err := s.auth.broken(); err != nil {
+		http.Error(w, "面板账号数据损坏，请检查 state/panel_users.json："+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !s.auth.hasUsers() {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "未初始化", "need_setup": true})
+		return
+	}
+
+	if !s.authorizeVNCWebSocket(r) {
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": "未登录", "need_login": true})
+		return
+	}
+	s.handleNoVNC(w, r)
+}
+
+func (s *Server) authorizeVNCWebSocket(r *http.Request) bool {
+	if c, err := r.Cookie(cookieName); err == nil {
+		if _, ok := s.auth.lookup(c.Value); ok {
+			return true
+		}
+	}
+	return isWebSocketUpgrade(r) && s.consumeVNCWSTicket(r.URL.Query().Get("ticket"))
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, value := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(value), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
 
 //
 // 为什么需要这个接口：GitCode 登录要过滑块，而浏览器跑在服务器的 Xvfb 上。
@@ -3381,7 +3484,6 @@ func (s *Server) handleTimers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status)
 }
 
-
 // ===== 认证接口 =====
 
 // handleAuthState 返回认证状态。
@@ -3457,7 +3559,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tok := s.auth.issue(req.Username)
-	setCookie(w, tok)
+	setCookie(w, r, tok)
 	svcLog("[auth] 管理员账号已创建: %s（来自 %s）", req.Username, clientIP(r))
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
 }
@@ -3486,7 +3588,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := s.auth.issue(req.Username)
-	setCookie(w, tok)
+	setCookie(w, r, tok)
 	fmt.Printf("[auth] 登录成功: %s（来自 %s）\n", req.Username, clientIP(r))
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
 }
@@ -3496,9 +3598,10 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		s.auth.revoke(c.Value)
 	}
-	name, _, _, _, path, _ := cookieOpts()
+	name, _, httpOnly, secure, path, sameSite := cookieOpts(r)
 	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: true,
+		Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: httpOnly,
+		Secure: secure, SameSite: sameSite,
 	})
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -3537,8 +3640,8 @@ func (s *Server) handleAuthUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-func setCookie(w http.ResponseWriter, tok string) {
-	name, maxAge, httpOnly, secure, path, sameSite := cookieOpts()
+func setCookie(w http.ResponseWriter, r *http.Request, tok string) {
+	name, maxAge, httpOnly, secure, path, sameSite := cookieOpts(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    tok,
@@ -3682,9 +3785,9 @@ func (s *Server) handleCamoufoxLogin(w http.ResponseWriter, r *http.Request) {
 	// 没有「选择其他验证方式」链接，代码跳过切通道后直接报已发送）。
 	if res.Stage == "sms_not_sent" {
 		writeJSON(w, map[string]any{
-			"stage":   "sms_not_sent",
-			"error":   "短信未发出：页面没触发发码请求，请重试",
-			"retry":   true,
+			"stage": "sms_not_sent",
+			"error": "短信未发出：页面没触发发码请求，请重试",
+			"retry": true,
 		})
 		return
 	}
@@ -4406,27 +4509,27 @@ func (s *Server) runDaily() map[string]any {
 			svcLog("[daily] 鸿蒙Star待同步: %s", msg)
 			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": msg, "detail": res})
 		} else {
-		// 失败时把核验细节打出来。
-		//
-		// 早先这里只记一句「核验未通过」，日志里看不到 missing/failed 是什么，
-		// 排查只能靠猜 —— 实测就是靠重试才发现是华为云侧同步 GitCode
-		// star 状态有延迟（missing 里带着 org:harmony-practice-center）。
-		// 打完整的失败原因，不要只 print 三个 %v。
-		//
-		// 2026-11-14 踩过：日志只写 "missing=<nil> failed=<nil> attempts=<nil>"，
-		// 完全看不出是「没 star 成功」还是「star 了但核验没同步」，
-		// 排查要重新翻代码。这里把 reason/msg/tried 一起打出来。
-		svcLog("[daily] 鸿蒙Star未完成: reason=%v msg=%v missing=%v failed=%v check_attempts=%v tried=%d",
-			res["reason"], res["msg"], res["missing"], res["failed"],
-			res["check_attempts"], lenAnySlice(res["tried"]))
-		msg := "核验未通过"
-		if s, ok := res["msg"].(string); ok && s != "" {
-			msg = s
-		}
-		if m, ok := res["missing"].([]string); ok && len(m) > 0 {
-			msg = fmt.Sprintf("核验未通过（缺少 %v）", m)
-		}
-		steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": msg, "detail": res})
+			// 失败时把核验细节打出来。
+			//
+			// 早先这里只记一句「核验未通过」，日志里看不到 missing/failed 是什么，
+			// 排查只能靠猜 —— 实测就是靠重试才发现是华为云侧同步 GitCode
+			// star 状态有延迟（missing 里带着 org:harmony-practice-center）。
+			// 打完整的失败原因，不要只 print 三个 %v。
+			//
+			// 2026-11-14 踩过：日志只写 "missing=<nil> failed=<nil> attempts=<nil>"，
+			// 完全看不出是「没 star 成功」还是「star 了但核验没同步」，
+			// 排查要重新翻代码。这里把 reason/msg/tried 一起打出来。
+			svcLog("[daily] 鸿蒙Star未完成: reason=%v msg=%v missing=%v failed=%v check_attempts=%v tried=%d",
+				res["reason"], res["msg"], res["missing"], res["failed"],
+				res["check_attempts"], lenAnySlice(res["tried"]))
+			msg := "核验未通过"
+			if s, ok := res["msg"].(string); ok && s != "" {
+				msg = s
+			}
+			if m, ok := res["missing"].([]string); ok && len(m) > 0 {
+				msg = fmt.Sprintf("核验未通过（缺少 %v）", m)
+			}
+			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": msg, "detail": res})
 		}
 	}
 
@@ -4486,7 +4589,7 @@ func (s *Server) runWeekly() map[string]any {
 	// 2026-11-23 新清单里已经没有「每周实践一个实验」，
 	// 该任务不在新站的 tag 列表里。保留执行逻辑以便旧平台恢复/兼容，
 	// 但状态查询改走新站：查不到该任务时按「不需要执行」处理。
-	svcLog("[weekly] 步骤1/6 云实验：查询完成状态…")
+	svcLog("[weekly] 步骤1/8 云实验：查询完成状态…")
 	if st := loadGrowState(); st.OK {
 		if _, exists := st.Tasks["weekly_lab_practice"]; !exists {
 			svcLog("[weekly] 新清单无「实践一个实验」，跳过")
@@ -4543,7 +4646,7 @@ issueStep:
 	// 页面加载时会自己换新 access_token，主动重登反而会触发网易易盾
 	// 「拖白球避障」验证码（很难自动过），拖慢甚至搞挂整个周常。
 	// 只有真正提交失败时才重登一次。
-	svcLog("[weekly] 步骤2/6 提Issue：查询完成状态…")
+	svcLog("[weekly] 步骤2/8 提Issue：查询完成状态…")
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagIssuePracticeRepo) {
 		svcLog("[weekly] 提Issue 本周已完成，跳过")
 		steps = append(steps, map[string]any{"name": "提Issue", "ok": true, "msg": "本周已完成，跳过"})
@@ -4579,12 +4682,12 @@ issueStep:
 		steps = append(steps, map[string]any{"name": "提Issue", "ok": false, "msg": err.Error()})
 	}
 
-	// 4. Star 仓库
+	// 3. Star 仓库
 	//
 	// 每次挑组织下第一个**还没 star 过**的仓库 —— 这样每周跑都会选到
 	// 一个新的，不会重复 star 同一个。判据只能靠打开仓库页读按钮文字
 	// （Star / Starred），接口侧拿不到已 star 状态，原因见 task.StarRepo 注释。
-	svcLog("[weekly] 步骤3/6 Star仓库：查询完成状态…")
+	svcLog("[weekly] 步骤3/8 Star仓库：查询完成状态…")
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagStarPracticeRepo) {
 		svcLog("[weekly] Star仓库本周已完成，跳过")
 		steps = append(steps, map[string]any{"name": "Star仓库", "ok": true, "msg": "本周已完成，跳过"})
@@ -4604,7 +4707,7 @@ issueStep:
 	// 2026-11-23 新增。Grape 是 GitHub 上的开源仓库，
 	// 任务判定看 GitHub Star 行为（与华为云账号绑定）。
 	// 已完成就跳过；没完成走 task.StarGrapeRepo。
-	svcLog("[weekly] 步骤4/6 Star Grape 开源仓（一次性）…")
+	svcLog("[weekly] 步骤4/8 Star Grape 开源仓（一次性）…")
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagGrapeOpenSource) {
 		svcLog("[weekly] Grape 已 Star，跳过")
 		steps = append(steps, map[string]any{"name": "Star Grape", "ok": true, "msg": "已完成，跳过"})
@@ -4630,7 +4733,7 @@ issueStep:
 	// 2026-11-23 新清单里没有「参加开发者活动」「开发者赛事」，
 	// 这两项改为「仅当新站任务列表确实存在时才执行」。
 	// 不再用失效的旧接口查状态（weeklyMissionDone 永远返回 false）。
-	svcLog("[weekly] 步骤5/7 开发者活动…")
+	svcLog("[weekly] 步骤5/8 开发者活动…")
 	if st := loadGrowState(); st.OK && !hasGrowTaskLike(st, nil, "event", "活动") {
 		svcLog("[weekly] 新清单无开发者活动，跳过")
 		steps = append(steps, map[string]any{"name": "开发者活动", "ok": true, "msg": "新任务清单中已无此项，跳过"})
@@ -4662,7 +4765,7 @@ issueStep:
 	//   - 报名表职业必须选「其他」，选「企业员工」会让 readonly 的
 	//     「公司」字段变必填，而该字段值来自账号资料，空值填不进去
 	//   - 作品必须是 zip，每天最多上传 1 次
-	svcLog("[weekly] 步骤6/7 开发者赛事…")
+	svcLog("[weekly] 步骤6/8 开发者赛事…")
 	if st := loadGrowState(); st.OK && !hasGrowTaskLike(st, []string{huawei.TagICTInnovation}, "contest", "赛事", "大赛") {
 		svcLog("[weekly] 新清单无开发者赛事，跳过")
 		steps = append(steps, map[string]any{"name": "开发者赛事", "ok": true, "msg": "新任务清单中已无此项，跳过"})
@@ -4682,12 +4785,12 @@ issueStep:
 		}
 	}
 
-	// 6. 鸿蒙实践中心：每周实践一次鸿蒙案例（新清单 WEEKLY +100）
+	// 7. 鸿蒙实践中心：每周实践一次鸿蒙案例（新清单 WEEKLY +100）
 	//
 	// 2026-11-23 新增/改名：要求「打开案例详情页 → 云端实践 → 作业中心
 	// 完成项目创建和 git 仓代码拉取，最终成功编译打包」，且每周需不同案例。
 	// 这条比旧的「云端实践」更重，必须先查新站状态再跑。
-	svcLog("[weekly] 步骤6/7 鸿蒙每周实践案例…")
+	svcLog("[weekly] 步骤7/8 鸿蒙每周实践案例…")
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagHMWeeklyCase) {
 		svcLog("[weekly] 鸿蒙每周实践本周已完成，跳过")
 		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": true, "msg": "本周已完成，跳过"})
@@ -4705,29 +4808,6 @@ issueStep:
 		msg, _ := res["msg"].(string)
 		svcLog("[weekly] 鸿蒙每周实践未完成: %s", msg)
 		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": false, "msg": msg, "detail": res})
-	}
-
-	// 7. 报名华为ICT大赛创新赛（新清单一次性 +350）
-	//
-	// 需要 ICT 平台报名 + 绑定华为云 + 实名 + 开通码道，多步人工表单。
-	// 这里只做只读探测，把当前状态如实写进步骤；不提交任何表单。
-	svcLog("[weekly] 步骤7/7 ICT 大赛创新赛…")
-	if st := loadGrowState(); st.OK && st.growDone(huawei.TagICTInnovation) {
-		svcLog("[weekly] ICT 创新赛已报名，跳过")
-		steps = append(steps, map[string]any{"name": "ICT创新赛", "ok": true, "msg": "已完成，跳过"})
-	} else if res, err := task.ICTInnovationStatus(false); err != nil {
-		svcLog("[weekly] ICT 创新赛探测失败: %v", err)
-		steps = append(steps, map[string]any{"name": "ICT创新赛", "ok": false, "msg": err.Error()})
-	} else if ok, _ := res["ok"].(bool); ok {
-		steps = append(steps, map[string]any{"name": "ICT创新赛", "ok": true, "msg": "已处理", "detail": res})
-	} else {
-		msg, _ := res["msg"].(string)
-		// ICT 创新赛的第 2/3 步（实名认证、授权领取）只能人工完成，
-		// 自动化到此为止。带上 need_manual，让 summarizeSteps 归入
-		// 「待人工」而不是「失败」，否则周常每周固定误报 task_fail。
-		res["need_manual"] = true
-		svcLog("[weekly] ICT 创新赛未完成（需人工）: %s", msg)
-		steps = append(steps, map[string]any{"name": "ICT创新赛", "ok": false, "msg": msg, "detail": res})
 	}
 
 	// 8. AI云原生提Issue（每周 +60）
@@ -4781,8 +4861,8 @@ func (s *Server) weeklyMissionDone(kw string) bool {
 // summarizeSteps 把多步执行结果汇总成一句话 + 明细。
 //
 // 「待人工」与「失败」必须分开统计：
-// 新清单里 ICT 创新赛要实名认证、Grape Star 要绑 GitHub，这类步骤
-// 自动化只能如实回报卡点，永远不可能返回 ok=true。若把它们算失败，
+// 新清单里 Grape Star 要绑 GitHub 等步骤自动化只能如实回报卡点，
+// 若把它们算失败，
 // 周常会每周固定报「失败」并推 task_fail —— 用户看到的是红叉，
 // 但实际该做的自动化步骤全做完了，属于误报。
 func summarizeSteps(label string, steps []map[string]any) map[string]any {

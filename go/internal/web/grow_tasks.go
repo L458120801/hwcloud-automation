@@ -203,8 +203,8 @@ func growCycleLabel(cycle string) string {
 // 没有就跳过，避免对着已下线的入口做无用功。
 //
 // excludeTags 用于排除「看起来像但不是同一件事」的新任务：
-// 例如「报名华为ICT大赛创新赛」标题含「大赛」，但它走的是独立的
-// ICT 报名链路（步骤 7），不能被旧「开发者赛事」流程误当成同一项。
+// 例如「报名华为ICT大赛创新赛」标题含「大赛」，但它是独立的一次性
+// ICT 报名任务，不能被旧「开发者赛事」流程误当成同一项。
 func hasGrowTaskLike(st growTaskState, excludeTags []string, keywords ...string) bool {
 	if !st.OK {
 		// 状态读不到时保守执行，避免漏做。

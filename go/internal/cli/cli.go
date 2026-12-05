@@ -989,7 +989,7 @@ func Main(args []string) int {
 		// 调用方要给足超时，不要用默认 120 秒。
 		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		prompt := fs.String("prompt", "", "创作口令（留空=由 AI 自己随机选题）")
-		timeout := fs.Duration("timeout", 40*time.Minute, "整轮超时")
+		timeout := fs.Duration("timeout", 30*time.Minute, "整轮超时")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}

@@ -41,6 +41,7 @@ const UI = {
     inhibitReconnect: true,
     reconnectCallback: null,
     reconnectPassword: null,
+    ticketRequestInFlight: false,
 
     prime() {
         return WebUtil.initSettings().then(() => {
@@ -999,10 +1000,53 @@ const UI = {
             .classList.remove("noVNC_open");
     },
 
-    connect(event, password) {
+    connect(event, password, ticket) {
 
         // Ignore when rfb already exists
         if (typeof UI.rfb !== 'undefined') {
+            return;
+        }
+
+        // HTTP 登录使用 SameSite=Lax，浏览器的 WebSocket 握手不一定携带 Cookie。
+        // 每次连接（包括断线重连）都先获取一个短时、一次性票据。
+        const ticketAPI = WebUtil.getConfigVar('ticket_api');
+        if (ticketAPI && typeof ticket === 'undefined') {
+            if (UI.ticketRequestInFlight) {
+                return;
+            }
+            UI.ticketRequestInFlight = true;
+
+            let endpoint;
+            try {
+                endpoint = new URL(ticketAPI, window.location.href);
+                if (endpoint.origin !== window.location.origin) {
+                    throw new Error('票据接口必须与 noVNC 同源');
+                }
+            } catch (exc) {
+                UI.ticketRequestInFlight = false;
+                UI.showStatus(_('Unable to obtain VNC connection ticket: ') + exc.message, 'error');
+                return;
+            }
+
+            fetch(endpoint.href, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' },
+            }).then(async (response) => {
+                const data = await response.json();
+                if (!response.ok || !data.ticket) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                return data.ticket;
+            }).then((freshTicket) => {
+                UI.ticketRequestInFlight = false;
+                UI.connect(event, password, freshTicket);
+            }).catch((exc) => {
+                UI.ticketRequestInFlight = false;
+                UI.updateVisualState('disconnected');
+                UI.showStatus(_('Unable to obtain VNC connection ticket: ') + exc.message, 'error');
+            });
             return;
         }
 
@@ -1040,6 +1084,9 @@ const UI = {
             url += ':' + port;
         }
         url += '/' + path;
+        if (typeof ticket !== 'undefined') {
+            url += (url.indexOf('?') === -1 ? '?' : '&') + 'ticket=' + encodeURIComponent(ticket);
+        }
 
         try {
             UI.rfb = new RFB(document.getElementById('noVNC_container'), url,

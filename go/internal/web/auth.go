@@ -304,18 +304,16 @@ func hashPassword(username, pw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// cookieOpts 返回面板会话 cookie 的属性。
-//
-// 为什么必须是 SameSite=None + Secure（2026-11-25 实测）：
-//   noVNC 的 WebSocket 端点 /websockify 也走面板鉴权（guard），
-//   而浏览器发起 WebSocket 属于子资源请求。SameSite=Lax 时
-//   这类请求不带 Cookie，于是握手被 401 拒绝 ——
-//   表现就是 /vnc/ 页面能打开但画面全黑，且页面上看不到任何报错。
-//   实测：不带 Cookie → 401，带 Cookie → 101 Switching Protocols。
-//   改成 SameSite=None 后跨站子资源也会带上，但规范要求同时设 Secure，
-//   因此面板必须通过 HTTPS 访问（当前部署已是 HTTPS）。
-func cookieOpts() (name string, maxAge int, httpOnly, secure bool, path string, sameSite http.SameSite) {
-	return cookieName, int(tokenTTL.Seconds()), true, true, "/", http.SameSiteNoneMode
+// cookieOpts 根据访问协议设置面板会话 cookie。
+// HTTP 下不能设置 Secure，否则浏览器会丢弃登录态；noVNC 的 WebSocket
+// 不依赖这枚 Lax Cookie，而使用单次 VNC 票据。
+func cookieOpts(r *http.Request) (name string, maxAge int, httpOnly, secure bool, path string, sameSite http.SameSite) {
+	secure = r != nil && (r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https"))
+	sameSite = http.SameSiteLaxMode
+	if secure {
+		sameSite = http.SameSiteNoneMode
+	}
+	return cookieName, int(tokenTTL.Seconds()), true, secure, "/", sameSite
 }
 
 func clientIP(r *http.Request) string {

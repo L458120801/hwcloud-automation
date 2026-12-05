@@ -115,7 +115,7 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 		opts.ActivityIndex = 1
 	}
 	if opts.Timeout <= 0 {
-		opts.Timeout = 90 * time.Minute
+		opts.Timeout = 30 * time.Minute
 	}
 
 	pw, err := playwright.Run()
@@ -168,13 +168,14 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 		return nil, fmt.Errorf("等待输入框失败: %v", err)
 	}
 	logStep("1/4 发送创作口令")
+	responseStart := len(frameTextOf(shell))
 	if err := sendToAIShell(page, shell, opts.Prompt); err != nil {
 		return nil, fmt.Errorf("发送创作口令失败: %v", err)
 	}
 	if err := waitForSignal(page, shell, []string{
 		"预览地址", "预览链接", "服务已启动", "启动成功",
 		"localhost:", "127.0.0.1:", "访问地址", "运行在",
-	}, deadline); err != nil {
+	}, responseStart, deadline); err != nil {
 		return nil, fmt.Errorf("等待作品生成失败: %v", err)
 	}
 	logStep("1/4 完成：作品已生成并启动")
@@ -202,6 +203,7 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 	if err := waitForInputIdle(page, shell, deadline); err != nil {
 		return nil, fmt.Errorf("等待输入框就绪失败: %v", err)
 	}
+	responseStart = len(frameTextOf(shell))
 	if err := sendToAIShell(page, shell, installCmd); err != nil {
 		return nil, fmt.Errorf("发送 skill+发布指令失败: %v", err)
 	}
@@ -217,7 +219,7 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 	//     /auth/check 就能拿到 valid=true 和 token
 	// 所以本机必须真的把「登录 + 授权」两步都做完，只做登录不做授权
 	// 是旧版卡死的直接原因。
-	loginURL, err := waitForOAuthURL(page, shell, deadline)
+	loginURL, err := waitForOAuthURL(page, shell, responseStart, deadline)
 	if err != nil {
 		return nil, fmt.Errorf("等待 GitCode 登录链接失败: %v", err)
 	}
@@ -235,14 +237,15 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 	if err := waitForInputIdle(page, shell, deadline); err != nil {
 		return nil, fmt.Errorf("等待输入框就绪失败: %v", err)
 	}
+	responseStart = len(frameTextOf(shell))
 	if err := sendToAIShell(page, shell, "登录完成，GitCode 授权已完成，请继续发布流程"); err != nil {
 		return nil, fmt.Errorf("发送登录完成失败: %v", err)
 	}
 
 	// 等 AI 打出活动列表
 	if err := waitForSignal(page, shell, []string{
-		"请回复序号", "选择你要投稿的活动", "请选择活动", "活动编号",
-	}, deadline); err != nil {
+		"请回复序号", "选择你要投稿的活动", "请选择活动", "活动编号", "活动序号",
+	}, responseStart, deadline); err != nil {
 		return nil, fmt.Errorf("等待活动列表失败: %v", err)
 	}
 	logStep("3/4 完成：活动列表已返回")
@@ -252,18 +255,40 @@ func RunGalleryPublish(opts GalleryOptions) (*GalleryResult, error) {
 	if err := waitForInputIdle(page, shell, deadline); err != nil {
 		return nil, fmt.Errorf("等待输入框就绪失败: %v", err)
 	}
-	if err := sendToAIShell(page, shell, fmt.Sprintf("%d", opts.ActivityIndex)); err != nil {
+	responseStart = len(frameTextOf(shell))
+	selectionPrompt := fmt.Sprintf("%d\n\n", opts.ActivityIndex) +
+		"序号已选择,请继续完成当前发布流程,并直接确认发布。只有平台明确确认作品已发布时，才在最终回复末尾追加以下纯文本字段；" +
+		"将尖括号中的说明替换为本次真实结果，不要照抄说明文字；未确认的字段写 UNKNOWN。\n" +
+		"GALLERY_PUBLISH_STATUS=<SUCCESS 或 FAILED>\n" +
+		"workId=<本次作品的原始 ID>\n" +
+		"workName=<本次作品名称>\n" +
+		"workURL=<完整作品链接>\n" +
+		"reward=<success、failed 或 unknown>\n" +
+		"如果平台没有确认作品已发布，状态填 FAILED 并说明原因；不要重复提交已完成的发布操作。"
+	if err := sendToAIShell(page, shell, selectionPrompt); err != nil {
 		return nil, fmt.Errorf("发送活动序号失败: %v", err)
 	}
 
 	if err := waitForSignal(page, shell, []string{
-		"发布成功", "workId=", "积分领取请求已提交", "reward=success",
-	}, deadline); err != nil {
+		galleryPublishSuccessMarker, galleryPublishFailedMarker,
+	}, responseStart, deadline); err != nil {
 		return nil, fmt.Errorf("等待发布结果失败: %v", err)
+	}
+	resultText := frameTextOf(shell)
+	if responseStart < len(resultText) {
+		resultText = resultText[responseStart:]
+	} else {
+		resultText = ""
+	}
+	if strings.Contains(resultText, galleryPublishFailedMarker) {
+		return nil, fmt.Errorf("AI 报告作品发布失败")
+	}
+	if !strings.Contains(resultText, galleryPublishSuccessMarker) {
+		return nil, fmt.Errorf("AI 未返回标准发布成功状态")
 	}
 	logStep("4/4 完成：作品已发布")
 
-	res := parseGalleryResult(frameTextOf(shell))
+	res := parseGalleryResult(resultText)
 	if res.WorkID == "" {
 		return nil, fmt.Errorf("发布流程结束但未解析到 workId")
 	}
@@ -349,18 +374,19 @@ func runLocal(name string, args ...string) (string, error) {
 // browser.NewStorageContext 读取的 storage state 一致。
 //
 // ⚠ 2026-11-09 实践记录（这是个真踩过的坑）：
-//   展览馆 OAuth 登录走的是 acs.atomgit.com → atomgit.com，登录成功后
-//   ctx 里全是 .atomgit.com 域的 cookie。早期版本直接整份覆盖
-//   state/gitcode_state.json，把原来 .gitcode.com 域的会话冲掉了。
-//   结果：第二天 daily 的「鸿蒙 Star」步骤打开 gitcode.com 时是未登录
-//   （页面右上角 Login/Register），在 40 多个候选仓库上空转 13 分钟，
-//   最后由 systemd 超时杀掉 —— 表现为「daily 卡死」。
 //
-//   修法两件：
-//     1. 域归一化：atomgit 与 gitcode 是同一套后端，cookie 名一致，
-//        把 atomgit 域的 cookie 复制一份到 gitcode 域再存；
-//     2. 合并而不是覆盖：读已有 state 文件，按 (name,domain,path) 去重
-//        后并入，保留原有 gitcode 域会话。
+//	展览馆 OAuth 登录走的是 acs.atomgit.com → atomgit.com，登录成功后
+//	ctx 里全是 .atomgit.com 域的 cookie。早期版本直接整份覆盖
+//	state/gitcode_state.json，把原来 .gitcode.com 域的会话冲掉了。
+//	结果：第二天 daily 的「鸿蒙 Star」步骤打开 gitcode.com 时是未登录
+//	（页面右上角 Login/Register），在 40 多个候选仓库上空转 13 分钟，
+//	最后由 systemd 超时杀掉 —— 表现为「daily 卡死」。
+//
+//	修法两件：
+//	  1. 域归一化：atomgit 与 gitcode 是同一套后端，cookie 名一致，
+//	     把 atomgit 域的 cookie 复制一份到 gitcode 域再存；
+//	  2. 合并而不是覆盖：读已有 state 文件，按 (name,domain,path) 去重
+//	     后并入，保留原有 gitcode 域会话。
 func saveGitCodeCookies(ctx playwright.BrowserContext) error {
 	cookies, err := ctx.Cookies()
 	if err != nil {
@@ -630,7 +656,6 @@ func openAIShell(ctx playwright.BrowserContext) (playwright.Page, playwright.Fra
 
 	return page, shell, nil
 }
-
 
 // asBool 把 JS 返回值宽松转 bool。
 //
@@ -1389,8 +1414,8 @@ func aiIsBusy(shell playwright.Frame) bool {
 // 于是这个条件永远不成立，流程在发第二条消息前死等 90 分钟。
 //
 // 正确判据：
-//   1) 没有「停止」按钮（AI 不在执行）
-//   2) 输入框 contenteditable 且可编辑（不是 disabled/readonly）
+//  1. 没有「停止」按钮（AI 不在执行）
+//  2. 输入框 contenteditable 且可编辑（不是 disabled/readonly）
 func waitForInputIdle(page playwright.Page, shell playwright.Frame, deadline time.Time) error {
 	for time.Now().Before(deadline) {
 		// 弹窗会挡住输入框，每次轮询都顺手关一下
@@ -1424,6 +1449,76 @@ func waitForInputIdle(page playwright.Page, shell playwright.Frame, deadline tim
 	return fmt.Errorf("等待输入框空闲超时")
 }
 
+const aiTransportResumeLimit = 5
+
+var aiTransportResumeBackoff = []time.Duration{
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+	30 * time.Second,
+	30 * time.Second,
+}
+
+const aiTransportResumePrompt = "继续"
+
+const (
+	galleryPublishSuccessMarker = "GALLERY_PUBLISH_STATUS=SUCCESS"
+	galleryPublishFailedMarker  = "GALLERY_PUBLISH_STATUS=FAILED"
+)
+
+// isTransientAITransportError 只识别 AI 对话中明确呈现的传输层错误，
+// 避免把 AI 的普通说明或业务失败当成可自动续接的网络故障。
+func isTransientAITransportError(text string) bool {
+	text = strings.ToLower(text)
+	if !strings.Contains(text, "chat completion") {
+		return false
+	}
+	for _, marker := range []string{
+		"connection reset",
+		"connection refused",
+		"connection timed out",
+		"read tcp",
+		"unexpected eof",
+		"i/o timeout",
+		"tls handshake timeout",
+		"broken pipe",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// resumeAfterAITransportError 在原会话中续接当前步骤，不重新启动整条发布流程。
+func resumeAfterAITransportError(page playwright.Page, shell playwright.Frame, retries int, deadline time.Time) (int, error) {
+	if retries >= aiTransportResumeLimit {
+		return retries, fmt.Errorf("AI 对话连续连接失败，已续接 %d 次，当前步骤终止", retries)
+	}
+
+	delay := aiTransportResumeBackoff[retries]
+	if time.Until(deadline) <= delay {
+		return retries, fmt.Errorf("AI 对话连接失败，剩余时间不足以进行第 %d 次续接", retries+1)
+	}
+	logStep("检测到 AI 临时连接错误，%s 后尝试在原会话续接（%d/%d）", delay, retries+1, aiTransportResumeLimit)
+	page.WaitForTimeout(float64(delay.Milliseconds()))
+	if !time.Now().Before(deadline) {
+		return retries, fmt.Errorf("AI 对话连接失败，续接等待已超过任务时限")
+	}
+
+	inputDeadline := time.Now().Add(30 * time.Second)
+	if deadline.Before(inputDeadline) {
+		inputDeadline = deadline
+	}
+	if err := waitForInputIdle(page, shell, inputDeadline); err != nil {
+		return retries, fmt.Errorf("AI 对话连接失败，输入框未恢复，无法续接: %v", err)
+	}
+	if err := sendToAIShell(page, shell, aiTransportResumePrompt); err != nil {
+		return retries, fmt.Errorf("AI 对话连接失败，发送续接提示失败: %v", err)
+	}
+	return retries + 1, nil
+}
+
 // waitForSignal 等「本轮新增内容」里出现目标信号，并且 AI 完全停止。
 //
 // 关键教训：只看「信号出现 + 当前不忙」不够。
@@ -1432,12 +1527,13 @@ func waitForInputIdle(page playwright.Page, shell playwright.Frame, deadline tim
 // 立刻把下一条消息塞进去 —— AI 就把它当成新需求，重新创作去了。
 //
 // 现在要求：命中信号后，还要连续稳定 N 轮（约 1 分钟）才认定结束。
-func waitForSignal(page playwright.Page, shell playwright.Frame, signals []string, deadline time.Time) error {
-	baseline := len(frameTextOf(shell))
+func waitForSignal(page playwright.Page, shell playwright.Frame, signals []string, responseStart int, deadline time.Time) error {
+	baseline := responseStart
 	lastLog := time.Now()
 	hit := false
 	stable := 0
 	prev := ""
+	retries := 0
 	for time.Now().Before(deadline) {
 		page.WaitForTimeout(8000)
 		dismissCWDialog(shell)
@@ -1456,6 +1552,19 @@ func waitForSignal(page playwright.Page, shell playwright.Frame, signals []strin
 					break
 				}
 			}
+		}
+
+		if isTransientAITransportError(fresh) {
+			// 从当前错误文本之后开始观察，避免下一轮把旧错误再次当成新故障。
+			baseline = len(txt)
+			var err error
+			retries, err = resumeAfterAITransportError(page, shell, retries, deadline)
+			if err != nil {
+				return err
+			}
+			stable = 0
+			prev = ""
+			continue
 		}
 
 		if hit {
@@ -1482,10 +1591,12 @@ func waitForSignal(page playwright.Page, shell playwright.Frame, signals []strin
 }
 
 // waitForOAuthURL 等 AI 打出 GitCode 登录短链。
-func waitForOAuthURL(page playwright.Page, shell playwright.Frame, deadline time.Time) (string, error) {
+func waitForOAuthURL(page playwright.Page, shell playwright.Frame, responseStart int, deadline time.Time) (string, error) {
 	re := regexp.MustCompile(`https://acs\.atomgit\.com/s/[0-9a-f]+`)
 	var lastURL string
 	lastLog := time.Now()
+	baseline := responseStart
+	retries := 0
 	for time.Now().Before(deadline) {
 		page.WaitForTimeout(8000)
 
@@ -1494,15 +1605,34 @@ func waitForOAuthURL(page playwright.Page, shell playwright.Frame, deadline time
 
 		txt := frameTextOf(shell)
 		busy := aiIsBusy(shell)
-		all := re.FindAllString(txt, -1)
-		if len(all) > 0 && !busy {
+		fresh := ""
+		if len(txt) > baseline {
+			fresh = txt[baseline:]
+		}
+		all := re.FindAllString(fresh, -1)
+		if len(all) > 0 {
 			lastURL = all[len(all)-1]
+		}
+		if lastURL != "" && !busy {
 			if code, _ := runLocal("curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
 				"--max-time", "10", lastURL); strings.TrimSpace(code) != "410" {
 				return lastURL, nil
 			}
 			logStep("  登录链接已过期，等 AI 重新生成")
+			lastURL = ""
 		}
+
+		if isTransientAITransportError(fresh) {
+			// 从当前错误文本之后开始观察，避免下一轮把旧错误再次当成新故障。
+			baseline = len(txt)
+			var err error
+			retries, err = resumeAfterAITransportError(page, shell, retries, deadline)
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+
 		if time.Since(lastLog) > 90*time.Second {
 			logStep("  …等 GitCode 登录链接（busy=%v, URL数=%d）", busy, len(all))
 			lastLog = time.Now()
@@ -1893,7 +2023,6 @@ email = %q
 	}
 	return os.Rename(tmp, path)
 }
-
 
 // parseGalleryResult 从对话文本里抽取发布结果。
 func parseGalleryResult(txt string) *GalleryResult {
