@@ -2228,11 +2228,19 @@ async function saveSchedule(){
 async function loadLabs(){
   const box = $('labBox');
   if(!box) return;
+
+  // 检查是否有账号
+  const accountId = firstAccountID();
+  if(!accountId){
+    box.innerHTML = '<div class="hint">请先添加账号后再查询可用实验</div>';
+    return;
+  }
+
   box.innerHTML = '<div class="hint">查询中…（要开一次浏览器取 token，约 15 秒）</div>';
   try{
     // 实验列表接口需要 auth-token，它只在浏览器 sessionStorage 里，
     // 所以后端会先开一次浏览器把 token 读出来，再走纯 HTTP 翻页。
-    const d = await api('/api/accounts/run?id=' + encodeURIComponent(firstAccountID()) +
+    const d = await api('/api/accounts/run?id=' + encodeURIComponent(accountId) +
                         '&name=labs', {method:'POST'});
     if(d.error){
       box.innerHTML = '<div class="hint err">' + esc(d.error) + '</div>';
