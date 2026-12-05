@@ -383,7 +383,7 @@ function editRemark(id){
   // 用属性选择器 + 转义双引号，不用 CSS.escape（老浏览器没有这个 API）。
   // 账号 id 是手机号，不会含引号，但转义一下更稳。
   const safe = String(id).replace(/"/g, '\\"');
-  const card = document.querySelector('.acc[data-id="' + safe + '"]');
+  const card = document.querySelector('.account-card[data-id="' + safe + '"]');
   if(!card){
     showMsg('globalMsg', '找不到账号卡片，请刷新页面', false);
     return;
@@ -1422,10 +1422,10 @@ function summarizeResult(r){
 function lockTaskButtons(id, locked){
   let acc = null;
   if(typeof CSS !== 'undefined' && CSS.escape){
-    acc = document.querySelector('.acc[data-id="' + CSS.escape(id) + '"]');
+    acc = document.querySelector('.account-card[data-id="' + CSS.escape(id) + '"]');
   }
   if(!acc){
-    acc = Array.from(document.querySelectorAll('.acc'))
+    acc = Array.from(document.querySelectorAll('.account-card'))
       .find(e => e.getAttribute('data-id') === id) || null;
   }
   if(!acc) return;
@@ -2273,7 +2273,7 @@ async function loadLabs(){
 // firstAccountID 取列表里第一个账号的 id（实验列表接口与账号无关，
 // 只是需要一个有效会话去换 token）。
 function firstAccountID(){
-  const el = document.querySelector('.acc');
+  const el = document.querySelector('.account-card');
   return el ? el.dataset.id : '';
 }
 
