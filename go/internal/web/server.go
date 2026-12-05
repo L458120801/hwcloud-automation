@@ -2099,7 +2099,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	name := r.URL.Query().Get("name")
 	if id == "" || name == "" {
-		http.Error(w, "missing id or name", 400)
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "缺少 id 或 name 参数"})
 		return
 	}
 
@@ -3340,7 +3340,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// handleLogs 返回日志内容。
+// handleLogs 返回或清空日志内容。
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	id := r.URL.Query().Get("id")
@@ -3360,6 +3360,25 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	p := filepath.Join(base, name)
 
+	// POST 方法：清空日志
+	if r.Method == http.MethodPost {
+		action := r.URL.Query().Get("action")
+		if action == "clear" {
+			// 清空日志文件（写入空内容）
+			err := os.WriteFile(p, []byte(""), 0644)
+			if err != nil {
+				writeJSON(w, map[string]any{"error": "清空日志失败: " + err.Error()})
+				return
+			}
+			svcLog("[clear-log] 已清空日志: %s", name)
+			writeJSON(w, map[string]any{"ok": true, "msg": "日志已清空"})
+			return
+		}
+		writeJSON(w, map[string]any{"error": "未知操作"})
+		return
+	}
+
+	// GET 方法：读取日志
 	data, err := os.ReadFile(p)
 	if err != nil {
 		writeJSON(w, map[string]any{"lines": []string{}, "error": "日志文件不存在: " + name})

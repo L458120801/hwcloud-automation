@@ -519,6 +519,7 @@ const DATA_CALL = {
   runAll,
   savePush, testPush, clearPushToken,
   loadLogRefresh: () => loadLog(currentLog),
+  clearLog,
   loadLogTab: (el) => {
     const name = el.dataset.log;
     if(name) loadLog(name, el);
@@ -2298,6 +2299,24 @@ async function refreshLog(){
     }
   }catch(e){
     $('logBox').textContent = e.message;
+  }
+}
+
+// clearLog 清空当前日志文件。
+async function clearLog(){
+  if(!confirm('确定要清空 ' + currentLog + ' 吗？\n此操作不可恢复。')){
+    return;
+  }
+  try{
+    const d = await api('/api/logs?name=' + encodeURIComponent(currentLog) + '&action=clear', {method: 'POST'});
+    if(d.error){
+      alert('清空失败: ' + d.error);
+      return;
+    }
+    // 清空成功后立即刷新显示
+    await refreshLog();
+  }catch(e){
+    alert('清空失败: ' + e.message);
   }
 }
 
