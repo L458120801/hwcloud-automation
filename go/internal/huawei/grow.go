@@ -340,7 +340,7 @@ func (s *GrowSession) UserInfoAt(base string) (*GrowUser, error) {
 // 探测链路，滤掉会让人以为这个任务不存在）；公共清单拉不到时原样返回
 // （宁可多显示，不能全空）。
 func (s *GrowSession) Tasks() ([]GrowTask, error) {
-	tasks, err := s.TasksAt(GrowAPIBase)
+	tasks, err := s.PersonalTasks()
 	if err != nil {
 		return nil, err
 	}
@@ -348,23 +348,33 @@ func (s *GrowSession) Tasks() ([]GrowTask, error) {
 	if perr != nil || len(pub) == 0 {
 		return tasks, nil
 	}
-	allow := make(map[string]bool, len(pub)+1)
-	for _, t := range pub {
+	return filterGrowTasksByPublicCatalog(tasks, pub), nil
+}
+
+func filterGrowTasksByPublicCatalog(tasks, publicTasks []GrowTask) []GrowTask {
+	allow := make(map[string]bool, len(publicTasks)+1)
+	for _, t := range publicTasks {
 		allow[t.TaskTag] = true
 	}
 	// 不在网页清单、但仍有独立入口的任务白名单。
 	allow[TagICTInnovation] = true
-	filtered := tasks[:0]
+	filtered := make([]GrowTask, 0, len(tasks))
 	for _, t := range tasks {
 		if allow[t.TaskTag] {
 			filtered = append(filtered, t)
 		}
 	}
-	return filtered, nil
+	return filtered
 }
 
-// TasksAt 同 Tasks，可指定 base（测试用）。
-func (s *GrowSession) TasksAt(base string) ([]GrowTask, error) {
+// PersonalTasks 只拉取当前用户的任务状态，不再查询公共任务目录。
+// 账号卡片状态轮询只需要精确 tag 的完成状态，因此避免重复请求公共目录。
+func (s *GrowSession) PersonalTasks() ([]GrowTask, error) {
+	return s.PersonalTasksAt(GrowAPIBase)
+}
+
+// PersonalTasksAt 同 PersonalTasks，可指定 base（测试用）。
+func (s *GrowSession) PersonalTasksAt(base string) ([]GrowTask, error) {
 	var data struct {
 		Records []GrowTask `json:"records"`
 		Total   int        `json:"total"`
@@ -375,6 +385,11 @@ func (s *GrowSession) TasksAt(base string) ([]GrowTask, error) {
 		return nil, err
 	}
 	return data.Records, nil
+}
+
+// TasksAt 只拉取个人任务接口（测试和定制查询用）。
+func (s *GrowSession) TasksAt(base string) ([]GrowTask, error) {
+	return s.PersonalTasksAt(base)
 }
 
 // SignIn 执行签到。重复签到由服务端返回 success=false，不视为错误。
@@ -470,60 +485,63 @@ func (s *GrowSession) TaskByTag(tag string) (*GrowTask, error) {
 
 // 任务 tag 常量（实测自 2026-11-23 的 /servlet/tasks）。
 const (
-	TagDailyLogin        = "daily_login"
-	TagDevSpace          = "ai_devspace_try"
-	TagStarPracticeRepo  = "star_practice_repo"
-	TagIssuePracticeRepo = "issue_feedback_practice_repo"
-	TagGrapeOpenSource   = "grape_open_source"
-	TagPublishGallery    = "publish_work_gallery"
-	TagICTInnovation     = "innovation_contest_signup"
-	TagHMDailyCaseView   = "hm_daily_case_view"
-	TagHMWeeklyCase      = "hm_weekly_case_experience"
-	TagHMStarCaseRepo    = "hm_star_case_repo"
-	TagAIDevDailyCaseView = "aidev_daily_case_view"      // AI云原生每日浏览案例
-	TagAIDevWeeklyIssue   = "aidev_weekly_issue_feedback" // AI云原生每周提Issue
+	TagDailyLogin         = "daily_login"
+	TagDevSpace           = "ai_devspace_try"
+	TagStarPracticeRepo   = "star_practice_repo"
+	TagIssuePracticeRepo  = "issue_feedback_practice_repo"
+	TagGrapeOpenSource    = "grape_open_source"
+	TagPublishGallery     = "publish_work_gallery"
+	TagICTInnovation      = "innovation_contest_signup"
+	TagHMDailyCaseView    = "hm_daily_case_view"
+	TagHMWeeklyCase       = "hm_weekly_case_experience"
+	TagHMStarCaseRepo     = "hm_star_case_repo"
+	TagAIDevDailyCaseView = "ai_native_daily_case"   // 体验AI云原生实践案例
+	TagAIDevWeeklyIssue   = "ai_native_weekly_issue" // 给AI云原生开发实践中心提 Issue
 )
 
-// GrowTags 便于按周期归类做批量预检。
-var GrowTags = map[string][]string{
-	"daily": {
-		TagDailyLogin, TagDevSpace, TagHMDailyCaseView, TagHMStarCaseRepo, TagAIDevDailyCaseView,
-	},
-	"weekly": {
-		TagStarPracticeRepo, TagIssuePracticeRepo, TagHMWeeklyCase, TagAIDevWeeklyIssue,
-	},
-	"monthly": {
-		TagPublishGallery,
-	},
+// GrowTaskDefinition 是当前成长中心自动化任务目录中的一个任务。
+type GrowTaskDefinition struct {
+	Tag       string `json:"tag"`
+	CycleType string `json:"cycle"`
+	Title     string `json:"title"`
 }
 
-// GrowTagTitle 把 tag 映射成中文标题（给日志和通知用）。
+// GrowTaskCatalog 是任务名称、周期和 tag 的唯一规范来源。
+var GrowTaskCatalog = []GrowTaskDefinition{
+	{Tag: TagDailyLogin, CycleType: "DAILY", Title: "每日签到"},
+	{Tag: TagDevSpace, CycleType: "DAILY", Title: "体验 AI DevSpace"},
+	{Tag: TagHMDailyCaseView, CycleType: "DAILY", Title: "每日浏览一个鸿蒙案例"},
+	{Tag: TagHMStarCaseRepo, CycleType: "DAILY", Title: "Star一个鸿蒙案例代码仓"},
+	{Tag: TagAIDevDailyCaseView, CycleType: "DAILY", Title: "体验AI云原生实践案例"},
+	{Tag: TagStarPracticeRepo, CycleType: "WEEKLY", Title: "每周Star一个Agent开发实践中心代码仓"},
+	{Tag: TagIssuePracticeRepo, CycleType: "WEEKLY", Title: "每周给Agent开发实践中心代码仓提 Issue"},
+	{Tag: TagHMWeeklyCase, CycleType: "WEEKLY", Title: "每周实践一次鸿蒙案例"},
+	{Tag: TagAIDevWeeklyIssue, CycleType: "WEEKLY", Title: "给AI云原生开发实践中心提 Issue"},
+	{Tag: TagPublishGallery, CycleType: "MONTHLY", Title: "在开发者作品展览馆中发布作品"},
+	{Tag: TagGrapeOpenSource, CycleType: "LIMIT", Title: "Star开源项目Grape代码仓"},
+}
+
+// GrowTags 便于按周期归类做批量预检。一次性任务不属于周期预检。
+var GrowTags = func() map[string][]string {
+	tags := map[string][]string{"daily": {}, "weekly": {}, "monthly": {}}
+	for _, task := range GrowTaskCatalog {
+		cycle := strings.ToLower(task.CycleType)
+		if cycle == "daily" || cycle == "weekly" || cycle == "monthly" {
+			tags[cycle] = append(tags[cycle], task.Tag)
+		}
+	}
+	return tags
+}()
+
+// GrowTagTitle 返回规范任务名；仅旧手动兼容任务不属于当前 11 项目录。
 func GrowTagTitle(tag string) string {
-	switch tag {
-	case TagDailyLogin:
-		return "每日签到"
-	case TagDevSpace:
-		return "体验 AI DevSpace"
-	case TagStarPracticeRepo:
-		return "每周Star一个Agent开发实践中心代码仓"
-	case TagIssuePracticeRepo:
-		return "每周给Agent开发实践中心代码仓提 Issue"
-	case TagGrapeOpenSource:
-		return "Star开源项目Grape代码仓"
-	case TagPublishGallery:
-		return "在开发者作品展览馆中发布作品"
-	case TagICTInnovation:
-		return "报名华为ICT大赛创新赛赛事"
-	case TagHMDailyCaseView:
-		return "每日浏览一个鸿蒙案例"
-	case TagHMWeeklyCase:
-		return "每周实践一次鸿蒙案例"
-	case TagHMStarCaseRepo:
-		return "Star一个鸿蒙案例代码仓"
-	case TagAIDevDailyCaseView:
-		return "体验AI云原生实践案例"
-	case TagAIDevWeeklyIssue:
-		return "给AI云原生开发实践中心提Issue"
+	for _, task := range GrowTaskCatalog {
+		if task.Tag == tag {
+			return task.Title
+		}
+	}
+	if tag == TagICTInnovation {
+		return "ICT创新赛状态查询（旧手动入口）"
 	}
 	return tag
 }

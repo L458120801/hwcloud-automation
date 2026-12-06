@@ -22,7 +22,7 @@ import (
 // 事件，纯协议调用（包括心跳接口）在鸿蒙侧能记 done，但成长中心不认账。
 // 2026-11-07 实测：
 //   - 浏览器打开案例详情页 30 秒 → 成长中心「每日浏览一个鸿蒙案例」is_finish=1
-//   - 浏览器打开 GitCode 案例仓点 Star → 「每日Star一个鸿蒙案例代码仓」completed=true
+//   - 浏览器打开 GitCode 案例仓点 Star → 「Star一个鸿蒙案例代码仓」completed=true
 //   - 纯协议版本此前连续多天全部显示未完成。
 
 // harmonyCase 是 /api/cases 返回的案例条目（只取用到的字段）。
@@ -499,7 +499,7 @@ func gitcodeSessionExpired(stateDir string) (bool, string) {
 	return false, ""
 }
 
-// RunHarmonyStarBrowser 完成「每日Star一个鸿蒙案例代码仓」（+30）。
+// RunHarmonyStarBrowser 完成「Star一个鸿蒙案例代码仓」（+30）。
 //
 // 任务要求：每天 Star 一个**不同**的案例仓，且不能先 Star 再取消。
 // 所以流程是「挑一个当前未 Star 的案例仓 → 点 Star」，已 Star 的必须跳过
@@ -911,7 +911,7 @@ func runHarmonyStarBrowserInner(sess *huawei.Session, stateDir string, headless 
 	}, nil
 }
 
-// RunDevSpaceBrowser 完成「每日体验 AI DevSpace」（+30）。
+// RunDevSpaceBrowser 完成「体验 AI DevSpace」（+30）。
 //
 // 纯协议的 /api/track/visit + /api/track/aishell_click 虽然返回 success，
 // 但成长中心不认。必须真实打开实践中心页面并从「前往AI DevSpace实践」

@@ -103,21 +103,21 @@ func (s *Scheduler) defaultConfig() *SchedulerConfig {
 		Tasks: []ScheduledTask{
 			{
 				Name:        "daily",
-				Description: "每日任务（签到、浏览案例等）",
+				Description: "每日签到、体验 AI DevSpace、每日浏览一个鸿蒙案例、Star一个鸿蒙案例代码仓、体验AI云原生实践案例",
 				Cron:        "0 9 * * *", // 每天09:00
 				Enabled:     false,       // 默认禁用，让用户手动启用
 				Action:      "daily",
 			},
 			{
 				Name:        "weekly",
-				Description: "每周任务（云实验、提Issue等）",
+				Description: "每周Star一个Agent开发实践中心代码仓、每周给Agent开发实践中心代码仓提 Issue、每周实践一次鸿蒙案例、给AI云原生开发实践中心提 Issue",
 				Cron:        "0 10 * * 1", // 每周一10:00
 				Enabled:     false,
 				Action:      "weekly",
 			},
 			{
 				Name:        "monthly",
-				Description: "每月任务（作品展览馆发布）",
+				Description: "每月任务：在开发者作品展览馆中发布作品",
 				Cron:        "0 11 1 * *", // 每月1号11:00
 				Enabled:     false,
 				Action:      "monthly",

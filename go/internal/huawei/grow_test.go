@@ -9,6 +9,44 @@ import (
 	"testing"
 )
 
+func TestGrowTaskCatalogUsesCurrentNamesAndCycles(t *testing.T) {
+	if TagAIDevDailyCaseView != "ai_native_daily_case" {
+		t.Errorf("daily AI cloud task tag = %q, want ai_native_daily_case", TagAIDevDailyCaseView)
+	}
+	if TagAIDevWeeklyIssue != "ai_native_weekly_issue" {
+		t.Errorf("weekly AI cloud task tag = %q, want ai_native_weekly_issue", TagAIDevWeeklyIssue)
+	}
+	want := map[string]GrowTaskDefinition{
+		TagDailyLogin:         {Tag: TagDailyLogin, CycleType: "DAILY", Title: "每日签到"},
+		TagDevSpace:           {Tag: TagDevSpace, CycleType: "DAILY", Title: "体验 AI DevSpace"},
+		TagHMDailyCaseView:    {Tag: TagHMDailyCaseView, CycleType: "DAILY", Title: "每日浏览一个鸿蒙案例"},
+		TagHMStarCaseRepo:     {Tag: TagHMStarCaseRepo, CycleType: "DAILY", Title: "Star一个鸿蒙案例代码仓"},
+		TagAIDevDailyCaseView: {Tag: TagAIDevDailyCaseView, CycleType: "DAILY", Title: "体验AI云原生实践案例"},
+		TagStarPracticeRepo:   {Tag: TagStarPracticeRepo, CycleType: "WEEKLY", Title: "每周Star一个Agent开发实践中心代码仓"},
+		TagIssuePracticeRepo:  {Tag: TagIssuePracticeRepo, CycleType: "WEEKLY", Title: "每周给Agent开发实践中心代码仓提 Issue"},
+		TagHMWeeklyCase:       {Tag: TagHMWeeklyCase, CycleType: "WEEKLY", Title: "每周实践一次鸿蒙案例"},
+		TagAIDevWeeklyIssue:   {Tag: TagAIDevWeeklyIssue, CycleType: "WEEKLY", Title: "给AI云原生开发实践中心提 Issue"},
+		TagPublishGallery:     {Tag: TagPublishGallery, CycleType: "MONTHLY", Title: "在开发者作品展览馆中发布作品"},
+		TagGrapeOpenSource:    {Tag: TagGrapeOpenSource, CycleType: "LIMIT", Title: "Star开源项目Grape代码仓"},
+	}
+	if len(GrowTaskCatalog) != len(want) {
+		t.Fatalf("catalog has %d tasks, want %d", len(GrowTaskCatalog), len(want))
+	}
+	seen := make(map[string]bool, len(want))
+	for _, task := range GrowTaskCatalog {
+		if seen[task.Tag] {
+			t.Fatalf("duplicate task tag %q", task.Tag)
+		}
+		seen[task.Tag] = true
+		if expected, ok := want[task.Tag]; !ok || task != expected {
+			t.Errorf("unexpected task definition: %+v", task)
+		}
+	}
+	if len(GrowTags["daily"]) != 5 || len(GrowTags["weekly"]) != 4 || len(GrowTags["monthly"]) != 1 {
+		t.Fatalf("unexpected recurring task counts: daily=%d weekly=%d monthly=%d", len(GrowTags["daily"]), len(GrowTags["weekly"]), len(GrowTags["monthly"]))
+	}
+}
+
 // fakeGrow 模拟新成长中心接口，验证客户端契约与错误处理。
 func TestGrowClientContract(t *testing.T) {
 	var signCalls int
@@ -78,6 +116,70 @@ func TestGrowClientContract(t *testing.T) {
 	}
 	if !r.Signed || r.TotalPoints != 1010 || signCalls != 1 {
 		t.Fatalf("unexpected sign-in: %+v calls=%d", r, signCalls)
+	}
+}
+
+func TestPersonalTasksMakesOnlyOneRequest(t *testing.T) {
+	var userTasksCalls, publicTasksCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/hdgrowservice/user/tasks", func(w http.ResponseWriter, r *http.Request) {
+		userTasksCalls++
+		if r.Method != http.MethodPost {
+			t.Fatalf("user tasks must be POST, got %s", r.Method)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 0, "message": "success", "data": map[string]any{
+			"records": []map[string]any{{"task_tag": TagDailyLogin, "cycle_type": "DAILY", "is_finish": true}},
+		}})
+	})
+	mux.HandleFunc("/api/v1/hdgrowservice/servlet/tasks", func(w http.ResponseWriter, r *http.Request) {
+		publicTasksCalls++
+		json.NewEncoder(w).Encode(map[string]any{"code": 0, "message": "success", "data": map[string]any{"records": []any{}}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cookies.json"), []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := NewGrowSessionForAccount(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := session.PersonalTasksAt(srv.URL + "/api/v1/hdgrowservice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].TaskTag != TagDailyLogin {
+		t.Fatalf("unexpected personal tasks: %+v", tasks)
+	}
+	if userTasksCalls != 1 || publicTasksCalls != 0 {
+		t.Fatalf("request counts: user=%d public=%d, want user=1 public=0", userTasksCalls, publicTasksCalls)
+	}
+}
+
+func TestFilterGrowTasksByPublicCatalogKeepsListFiltering(t *testing.T) {
+	personal := []GrowTask{
+		{TaskTag: TagDailyLogin},
+		{TaskTag: TagICTInnovation},
+		{TaskTag: TagAIDevDailyCaseView},
+		{TaskTag: TagAIDevWeeklyIssue},
+	}
+	public := []GrowTask{{TaskTag: TagDailyLogin}}
+
+	got := filterGrowTasksByPublicCatalog(personal, public)
+	if len(got) != 2 {
+		t.Fatalf("filtered task count = %d, want 2: %+v", len(got), got)
+	}
+	seen := map[string]bool{}
+	for _, task := range got {
+		seen[task.TaskTag] = true
+	}
+	if !seen[TagDailyLogin] || !seen[TagICTInnovation] {
+		t.Errorf("public task or ICT whitelist task missing: %+v", got)
+	}
+	if seen[TagAIDevDailyCaseView] || seen[TagAIDevWeeklyIssue] {
+		t.Errorf("private AI tasks should remain hidden from filtered task list: %+v", got)
 	}
 }
 

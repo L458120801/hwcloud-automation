@@ -4,14 +4,13 @@
 #   脚本是「逐账号/逐步骤容错」的 —— 单个账号或单个任务失败只记录并跳过，
 #   其余继续。加 -e 会让第一个失败就中止整轮，后面全白等。
 #   真正的失败靠显式 if / exit code 处理，不用 -e 兜。
-# hwcloud 每周任务：实践一个实验 + 给代码仓提 Issue。
+# hwcloud 每周任务：执行当前 4 项每周任务，并检查一次性 Grape 任务。
 #
 # 设计要点：
 #   1. 多账号遍历（同 daily）。
-#   2. 每步先查任务是否已完成 —— 云实验每次开始都消耗一个「今日免费名额」，
-#      重复跑纯属浪费；提 Issue 是公开动作，已达标就不该再发。
+#   2. 先查每周任务是否已完成 —— 提 Issue 是公开动作，已达标就不该再发。
 #   3. 会话兜底：先 keepalive --auto-login，失败就跳过该账号。
-#   4. DISPLAY：GitCode 提 Issue 需要浏览器（无头会被 302 回列表）。
+#   4. DISPLAY：GitCode 提 Issue 与鸿蒙案例实践需要浏览器。
 set -uo pipefail
 
 export HWCLOUD_HOME=/opt/hwcloud-demo
@@ -34,7 +33,7 @@ log "=== 每周任务开始 ==="
 overall=0
 
 # 账号顺序随机化 + 每账号随机延时，见 hwcloud-lib.sh。
-# 周常比日常更重（要开浏览器报名赛事），延时的上限也放宽一些。
+# 周常包含 GitCode Issue、Agent 仓库 Star 和鸿蒙案例实践，延时上限适当放宽。
 for _lib in "$(dirname "$0")/hwcloud-lib.sh" \
             /usr/local/bin/hwcloud-lib.sh \
             /opt/hwcloud-demo/deploy/hwcloud-lib.sh; do
@@ -62,11 +61,11 @@ for acc in $(random_accounts); do
     fi
     rm -f /tmp/kaw.$$ "$d/state/NEED_MANUAL_LOGIN"
 
-    # 一键周常：云实验 + 提Issue + Star仓库 + 开发者活动 + 开发者赛事 + 鸿蒙云端实践
+    # 一键周常：每周Star一个Agent开发实践中心代码仓、每周给Agent开发实践中心代码仓提 Issue、
+    # 每周实践一次鸿蒙案例、给AI云原生开发实践中心提 Issue；并检查一次性 Star开源项目Grape代码仓。
     #
-    # 用 `weekly` 子命令而不是逐个 `lab` / `issue` 拼：
-    # 旧脚本只跑这两步，后来在 runWeekly 里加的 Star仓库 / 活动 / 赛事 /
-    # 鸿蒙云端实践全都没执行 —— 面板上看着「周常跑了」，实际大部分任务没做。
+    # 用 `weekly` 子命令而不是逐个子命令拼：
+    # 旧脚本只跑提 Issue，统一调 weekly 后与面板走同一份逻辑，避免任务遗漏。
     # 统一调 `weekly` 后，加任务只需要改 runWeekly 一处。
     #
     # `2>/dev/null` 而不是 `2>&1`：svcLog 写 stderr，stdout 只有结果 JSON。

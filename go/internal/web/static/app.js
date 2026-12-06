@@ -1,6 +1,12 @@
 let currentLog = 'service.log';
 let accounts = [];
 let curAccount = null;
+let growTaskCatalog = [];
+const growTaskStatusCache = new Map();
+const growTaskStatusInFlight = new Map();
+const growTaskStatusLoading = new Set();
+const growTaskPanelExpanded = new Map();
+let growTaskStatusRefreshTimer = null;
 
 const $ = id => document.getElementById(id);
 
@@ -239,18 +245,34 @@ document.addEventListener('keydown', e => {
 });
 
 // ===== 账号列表 =====
-async function loadAccounts(){
+async function loadAccounts(options){
+  const refreshTaskStatuses = !(options && options.refreshTaskStatuses === false);
   try{
     const d = await api('/api/accounts');
+    growTaskCatalog = Array.isArray(d.task_catalog) ? d.task_catalog : growTaskCatalog;
     accounts = d.accounts || [];
+    const accountIDs = new Set(accounts.map(account => String(account.id)));
+    for(const id of growTaskStatusCache.keys()){
+      if(!accountIDs.has(id)) growTaskStatusCache.delete(id);
+    }
+    for(const id of growTaskPanelExpanded.keys()){
+      if(!accountIDs.has(id)) growTaskPanelExpanded.delete(id);
+    }
     $('accCount').textContent = accounts.length;
 
     if(!accounts.length){
+      growTaskStatusCache.clear();
+      growTaskPanelExpanded.clear();
+      if(growTaskStatusRefreshTimer){ clearTimeout(growTaskStatusRefreshTimer); growTaskStatusRefreshTimer = null; }
       $('accList').innerHTML = '<div class="empty-state"><div class="empty-state-icon">👤</div><div class="empty-state-title">还没有账号</div><div class="empty-state-description">点击右上角「添加账号」按钮添加您的第一个账号</div></div>';
       return;
     }
 
-    $('accList').innerHTML = accounts.map(a => renderAccount(a)).join('');
+    renderAccountsList(accounts);
+    if(refreshTaskStatuses){
+      loadAccountGrowTaskStatuses(accounts);
+      scheduleGrowTaskStatusRefresh();
+    }
 
     // 后台补查绑定状态：有 GitCode 用户名但还没查过的，悄悄查一次。
     //
@@ -269,6 +291,210 @@ async function loadAccounts(){
     // 原来是把整块列表替换成一行红字，用户正在看的账号信息瞬间消失，
     // 而且计数还停在旧值，界面自相矛盾。
     showMsg('globalMsg', '刷新账号列表失败：' + e.message, false);
+  }
+}
+
+const GROW_TASK_GROUPS = [
+  {cycle: 'DAILY', title: '每日'},
+  {cycle: 'WEEKLY', title: '每周'},
+  {cycle: 'MONTHLY', title: '每月'},
+  {cycle: 'LIMIT', title: '一次性'},
+];
+
+function renderAccountGrowTaskPanel(accountId){
+  const groups = GROW_TASK_GROUPS.map(group => {
+    const tasks = growTaskCatalog.filter(task => String(task.cycle || '').toUpperCase() === group.cycle);
+    if(!tasks.length) return '';
+    return '<section class="account-grow-task-group" data-cycle="' + group.cycle + '">' +
+      '<h4 class="account-grow-task-group-title"><span>' + group.title + '</span><span>' + tasks.length + '</span></h4>' +
+      '<div class="account-grow-task-list">' + tasks.map(task =>
+        '<div class="account-grow-task-row" data-task-tag="' + esc(task.tag) + '" data-status="unknown">' +
+          '<span class="account-grow-task-name">' + esc(task.title) + '</span>' +
+          '<span class="account-grow-task-meta">' +
+            '<span class="account-grow-task-points is-unknown" data-task-points aria-label="积分暂不可用">—分</span>' +
+            '<span class="account-grow-task-mark is-unknown" aria-label="状态未知" title="正在查询">—</span>' +
+          '</span>' +
+        '</div>'
+      ).join('') + '</div>' +
+    '</section>';
+  }).join('');
+
+  const id = String(accountId);
+  const loading = growTaskStatusLoading.has(id);
+  const expanded = growTaskPanelExpanded.has(id) ? growTaskPanelExpanded.get(id) : true;
+  const buttonLabel = loading ? '查询中…' : '查询任务';
+  return '<section class="account-grow-tasks">' +
+    '<details class="account-grow-task-details" data-account-id="' + esc(id) + '"' + (expanded ? ' open' : '') + '>' +
+      '<summary class="account-grow-task-summary">' +
+        '<span>成长中心任务</span>' +
+        '<span class="account-grow-task-progress" data-task-progress>' + (loading ? '查询中…' : '尚未查询') + '</span>' +
+      '</summary>' +
+      '<div class="account-grow-task-content">' +
+        '<div class="account-grow-task-actions">' +
+          '<button type="button" class="btn account-grow-task-refresh' + (loading ? ' is-loading' : '') + '" data-act="query-tasks" data-arg="' + esc(accountId) + '" aria-label="' + buttonLabel + '" title="' + buttonLabel + '" aria-busy="' + (loading ? 'true' : 'false') + '"' + (loading ? ' disabled' : '') + '>' +
+            '<svg class="account-grow-task-refresh-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+              '<path d="M13.9 5.2A6.2 6.2 0 1 0 15 9"/>' +
+              '<path d="M11.1 5.2h2.8V2.4"/>' +
+            '</svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="account-grow-task-groups">' + groups + '</div>' +
+        '<div class="account-grow-task-note" data-task-note>' + (loading ? '正在读取任务状态…' : '点击「查询任务」或等待自动查询。') + '</div>' +
+      '</div>' +
+    '</details>' +
+  '</section>';
+}
+
+function setGrowTaskRefreshButtonState(button, loading){
+  if(!button) return;
+  const label = loading ? '查询中…' : '查询任务';
+  button.disabled = loading;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('title', label);
+  button.setAttribute('aria-busy', loading ? 'true' : 'false');
+  button.classList.toggle('is-loading', loading);
+}
+
+function renderAccountsList(list){
+  document.querySelectorAll('.account-grow-task-details').forEach(details => {
+    growTaskPanelExpanded.set(details.dataset.accountId, details.open);
+  });
+  $('accList').innerHTML = list.map(account => renderAccount(account)).join('');
+  applyCachedAccountGrowTaskStatuses(list);
+}
+
+function accountCardFor(id){
+  return Array.from(document.querySelectorAll('.account-card'))
+    .find(card => card.dataset.id === String(id)) || null;
+}
+
+async function loadAccountGrowTaskStatuses(list){
+  const queue = list.slice();
+  let next = 0;
+  const workerCount = Math.min(2, queue.length);
+  const workers = Array.from({length: workerCount}, async () => {
+    while(next < queue.length){
+      const account = queue[next++];
+      await queryAccountGrowTaskStatus(account.id);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function applyCachedAccountGrowTaskStatuses(list){
+  for(const account of list){
+    const cached = growTaskStatusCache.get(String(account.id));
+    const card = accountCardFor(account.id);
+    if(cached && card) renderAccountGrowTaskStatuses(card, cached.trackedTasks, cached.error);
+  }
+}
+
+async function queryAccountGrowTaskStatus(id){
+  const accountId = String(id);
+  if(growTaskStatusInFlight.has(accountId)) return growTaskStatusInFlight.get(accountId);
+
+  const request = (async () => {
+    growTaskStatusLoading.add(accountId);
+    const loadingCard = accountCardFor(accountId);
+    if(loadingCard){
+      const button = loadingCard.querySelector('[data-act="query-tasks"]');
+      setGrowTaskRefreshButtonState(button, true);
+      const note = loadingCard.querySelector('[data-task-note]');
+      if(note) note.textContent = '正在读取任务状态…';
+    }
+    let snapshot;
+    try{
+      const result = await api('/api/accounts/run?id=' + encodeURIComponent(accountId) + '&name=task-status', {method: 'POST'});
+      snapshot = {
+        trackedTasks: result.tracked_tasks || [],
+        error: result.error || '',
+      };
+    }catch(e){
+      if(e.message === 'need_login' || e.message === 'need_setup' || e.message === 'panel_broken') return null;
+      snapshot = {trackedTasks: [], error: e.message || '任务状态暂不可用'};
+    }finally{
+      growTaskStatusLoading.delete(accountId);
+      const card = accountCardFor(accountId);
+      if(card) setGrowTaskRefreshButtonState(card.querySelector('[data-act="query-tasks"]'), false);
+    }
+
+    if(snapshot){
+      growTaskStatusCache.set(accountId, snapshot);
+      const card = accountCardFor(accountId);
+      if(card){
+        renderAccountGrowTaskStatuses(card, snapshot.trackedTasks, snapshot.error);
+      }
+    }
+    return snapshot || null;
+  })();
+
+  growTaskStatusInFlight.set(accountId, request);
+  try{
+    return await request;
+  }finally{
+    growTaskStatusInFlight.delete(accountId);
+  }
+}
+
+async function queryAccountGrowTaskStatusManually(id){
+  await queryAccountGrowTaskStatus(id);
+  scheduleGrowTaskStatusRefresh();
+}
+
+function scheduleGrowTaskStatusRefresh(){
+  if(growTaskStatusRefreshTimer){ clearTimeout(growTaskStatusRefreshTimer); growTaskStatusRefreshTimer = null; }
+  if(!authState.logged_in || document.hidden || !accounts.length) return;
+  growTaskStatusRefreshTimer = setTimeout(async () => {
+    growTaskStatusRefreshTimer = null;
+    if(!authState.logged_in || document.hidden) return;
+    await loadAccountGrowTaskStatuses(accounts);
+    scheduleGrowTaskStatusRefresh();
+  }, 5 * 60 * 1000);
+}
+
+function renderAccountGrowTaskStatuses(card, tracked, error){
+  const byTag = new Map((Array.isArray(tracked) ? tracked : []).map(task => [task.tag, task]));
+  const rows = card.querySelectorAll('.account-grow-task-row');
+  let done = 0, unknown = 0;
+  rows.forEach(row => {
+    const task = byTag.get(row.dataset.taskTag);
+    const status = error ? 'unknown' : ((task && task.status) || 'unknown');
+    const state = status === 'done' ? 'done' : (status === 'pending' ? 'pending' : 'unknown');
+    const labels = {done: '已完成', pending: '未完成', unknown: '状态未知'};
+    const symbols = {done: '√', pending: '×', unknown: '—'};
+    const points = row.querySelector('[data-task-points]');
+    const hasPoints = !error && task && typeof task.points === 'number' && Number.isFinite(task.points);
+    if(points){
+      points.textContent = hasPoints ? ('+' + task.points + '分') : '—分';
+      points.classList.toggle('is-unknown', !hasPoints);
+      points.setAttribute('aria-label', hasPoints ? ('积分 +' + task.points) : '积分暂不可用');
+      points.title = hasPoints ? ('+' + task.points + ' 分') : '积分暂不可用';
+    }
+    const mark = row.querySelector('.account-grow-task-mark');
+    row.dataset.status = state;
+    mark.className = 'account-grow-task-mark is-' + state;
+    mark.textContent = symbols[state];
+    mark.setAttribute('aria-label', labels[state]);
+    mark.title = labels[state];
+    if(state === 'done') done++;
+    if(state === 'unknown') unknown++;
+  });
+  const progress = card.querySelector('[data-task-progress]');
+  if(progress){
+    progress.textContent = unknown
+      ? ('已完成 ' + done + '/' + rows.length + ' · 未知 ' + unknown)
+      : ('已完成 ' + done + '/' + rows.length);
+  }
+  const note = card.querySelector('[data-task-note]');
+  if(note){
+    note.textContent = error
+      ? '任务状态暂不可用：' + error
+      : (unknown ? '部分任务未返回状态；— 表示暂时无法确认。每 5 分钟自动刷新。' : '√ 已完成　× 未完成 · 每 5 分钟自动刷新');
+    note.classList.toggle('has-error', !!error);
+  }
+  const button = card.querySelector('[data-act="query-tasks"]');
+  if(button && !growTaskStatusLoading.has(card.dataset.id)){
+    setGrowTaskRefreshButtonState(button, false);
   }
 }
 
@@ -356,7 +582,7 @@ async function autoProbeBindStates(){
       }
     }
     if(changed){
-      $('accList').innerHTML = accounts.map(a => renderAccount(a)).join('');
+      renderAccountsList(accounts);
     }
   }finally{
     bindProbeRunning = false;
@@ -419,7 +645,7 @@ function editRemark(id){
       if(r.error) throw new Error(r.error);
       if(a) a.remark = r.remark || '';
       close();
-      $('accList').innerHTML = accounts.map(x => renderAccount(x)).join('');
+      renderAccountsList(accounts);
     }catch(e){
       showMsg('globalMsg', '保存备注失败：' + e.message, false);
     }
@@ -499,6 +725,7 @@ function renderAccount(a){
       act('check', '', '✓ 检查', 'secondary') +
       act('remove', '', '🗑️ 删除', 'danger') +
     '</div>' +
+    renderAccountGrowTaskPanel(a.id) +
   '</div>';
 }
 
@@ -568,6 +795,7 @@ function bindAccountActions(){
         // arg 是任务名，id 来自卡片
         runTask(id, arg);
         break;
+      case 'query-tasks': queryAccountGrowTaskStatusManually(id); break;
       case 'gitcode': openGitCode(arg || id); break;
       case 'remark': editRemark(arg || id); break;
       // 重新登录：用服务器上存的账号密码重走一遍完整登录流程
@@ -1290,10 +1518,13 @@ async function doTrust(){
 // ===== 任务 =====
 // 任务名 → 中文标签。放这里而不是函数后面，避免 const 的 TDZ 问题。
 const TASK_LABELS = {
-  daily: '一键日常', weekly: '一键周常', sign: '签到', devspace: 'DevSpace',
-  lab: '云实验', blog: '发文章', issue: '提Issue', star: 'Star', eventjoin: '活动报名',
-  grape: 'Star Grape', ict: 'ICT创新赛',
-  keepalive: '保活', 'gallery-publish': '展览馆发布',
+  daily: '一键日常', weekly: '一键周常',
+  sign: '每日签到', devspace: '体验 AI DevSpace',
+  lab: '云实验', blog: '发文章',
+  issue: '每周给Agent开发实践中心代码仓提 Issue',
+  star: '每周Star一个Agent开发实践中心代码仓', eventjoin: '活动报名',
+  grape: 'Star开源项目Grape代码仓', ict: 'ICT创新赛状态查询（旧手动入口）',
+  keepalive: '保活', 'gallery-publish': '在开发者作品展览馆中发布作品',
 };
 
 // runningTasks 记录正在执行的任务，防止连点。
@@ -1557,6 +1788,7 @@ async function showTasks(id){
     if(!list.length) return showMsg('globalMsg', '没有任务', false);
 
     const done = list.filter(t => t.done).length;
+    const canonicalNames = new Map((r.tracked_tasks || []).map(t => [t.tag, t.title]));
     $('tasksTitle').textContent = '成长中心任务（' + done + '/' + list.length + ' 已完成）';
     const cycleLabel = {DAILY:'每日', WEEKLY:'每周', MONTHLY:'每月', LIMIT:'一次性'};
     $('tasksBody').innerHTML = list.map(t => {
@@ -1566,7 +1798,7 @@ async function showTasks(id){
       const cyc = cycleLabel[(t.cycle||'').toUpperCase()] || (t.cycle || (t.degree + '星'));
       const times = (t.limit > 0) ? (' · ' + (t.times||0) + '/' + t.limit) : '';
       return '<div class="task-row">' +
-        '<div class="task-title">' + esc(t.title) + '</div>' +
+        '<div class="task-title">' + esc(canonicalNames.get(t.tag) || t.title) + '</div>' +
         '<div class="task-meta">' +
           '<span>' + esc(cyc) + '</span>' +
           '<span>+' + t.bonus + ' 积分</span>' +
@@ -1659,7 +1891,7 @@ async function probeBindState(btn){
     a.gitcode_bind_at = r.at || '';
     renderBindState(a);
     // 列表上的按钮也跟着变
-    $('accList').innerHTML = accounts.map(x => renderAccount(x)).join('');
+    renderAccountsList(accounts);
   }catch(e){
     $('gcBindState').className = 'bind-state dim';
     $('gcBindIcon').textContent = '?';
@@ -2397,13 +2629,17 @@ function applyURLParams(){
 // 页面重新可见时立刻刷新一次，补上后台期间错过的更新
 document.addEventListener('visibilitychange', () => {
   if(!document.hidden && authState.logged_in){
-    loadAccounts();
+    loadAccounts({refreshTaskStatuses: false});
     refreshLog();
     resumeRunningJobs();
+    scheduleGrowTaskStatusRefresh();
+  }else if(document.hidden && growTaskStatusRefreshTimer){
+    clearTimeout(growTaskStatusRefreshTimer);
+    growTaskStatusRefreshTimer = null;
   }
 });
 setInterval(() => {
-  if(authState.logged_in) loadAccounts();
+  if(authState.logged_in) loadAccounts({refreshTaskStatuses: false});
 }, 45000);
 // 日志自动刷新：5 秒一次，只刷新当前 tab
 setInterval(() => {

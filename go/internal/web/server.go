@@ -62,7 +62,7 @@ type Server struct {
 	probeCache   map[string]probeSnapshot
 	probeRunning bool
 
-	// 长任务（日常/周常/实验）的异步执行状态。
+	// 长任务（日常、周常、在开发者作品展览馆中发布作品）的异步执行状态。
 	//
 	// 为什么要异步：这些任务要开浏览器、跑几分钟，同步 HTTP 请求会
 	// 超过浏览器/网关超时，用户看到的是「点了没反应」。改成请求立即
@@ -499,7 +499,10 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			"beans": beansOf[a.ID],
 		})
 	}
-	writeJSON(w, map[string]any{"accounts": out})
+	writeJSON(w, map[string]any{
+		"accounts":     out,
+		"task_catalog": huawei.GrowTaskCatalog,
+	})
 }
 
 // probeSnapshot 是一次探测的结果快照。
@@ -1193,23 +1196,23 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 func taskLabel(name string) string {
 	switch name {
 	case "sign":
-		return "签到"
+		return huawei.GrowTagTitle(huawei.TagDailyLogin)
 	case "devspace":
-		return "DevSpace"
+		return huawei.GrowTagTitle(huawei.TagDevSpace)
 	case "lab":
 		return "实验"
 	case "blog":
 		return "发文章"
 	case "issue":
-		return "提Issue"
+		return huawei.GrowTagTitle(huawei.TagIssuePracticeRepo)
 	case "star":
-		return "Star"
+		return huawei.GrowTagTitle(huawei.TagStarPracticeRepo)
 	case "eventjoin":
 		return "活动报名"
 	case "grape":
-		return "Star Grape"
+		return huawei.GrowTagTitle(huawei.TagGrapeOpenSource)
 	case "ict":
-		return "ICT创新赛"
+		return "ICT创新赛状态查询（旧手动入口）"
 	case "gitcode":
 		return "GitCode"
 	case "bindgitcode":
@@ -1222,6 +1225,8 @@ func taskLabel(name string) string {
 		return "检查"
 	case "tasks":
 		return "任务"
+	case "task-status":
+		return "查询任务"
 	case "beans":
 		return "积分"
 	case "daily":
@@ -1229,23 +1234,28 @@ func taskLabel(name string) string {
 	case "weekly":
 		return "一键周常"
 	case "cloud-practice":
-		return "鸿蒙云端实践"
+		return huawei.GrowTagTitle(huawei.TagHMWeeklyCase)
 	case "gallery-publish":
-		return "展览馆发布"
+		return huawei.GrowTagTitle(huawei.TagPublishGallery)
 	case "harmony-daily":
-		return "鸿蒙浏览"
+		return huawei.GrowTagTitle(huawei.TagHMDailyCaseView)
 	case "harmony-star-run":
-		return "鸿蒙Star"
+		return huawei.GrowTagTitle(huawei.TagHMStarCaseRepo)
 	case "harmony-bind":
 		return "鸿蒙绑定"
 	case "harmony-tasks":
 		return "鸿蒙任务"
 	case "harmony-star":
-		return "鸿蒙Star状态"
+		return huawei.GrowTagTitle(huawei.TagHMStarCaseRepo)
 	case "labs":
 		return "实验列表"
 	}
 	return name
+}
+
+// shouldLogRunRequest 避免把只读任务列表查询记成任务执行记录。
+func shouldLogRunRequest(name string) bool {
+	return name != "tasks" && name != "task-status"
 }
 
 // startJob 启动一个后台长任务（日常/周常），立即返回 job 状态。
@@ -1338,7 +1348,7 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 							"label": taskLabel(name),
 							"ok":    false,
 							"msg":   err.Error(),
-							"steps": []map[string]any{{"name": "云端实践", "ok": false, "msg": err.Error()}},
+							"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": err.Error()}},
 						}
 					}
 					ok, _ := out["ok"].(bool)
@@ -1347,10 +1357,10 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 						"label": taskLabel(name),
 						"ok":    ok,
 						"msg":   msg,
-						"steps": []map[string]any{{"name": "云端实践", "ok": ok, "msg": msg, "detail": out}},
+						"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": ok, "msg": msg, "detail": out}},
 					}
 				case "gallery-publish":
-					// 作品展览馆发布（每月一次，+200）。全流程走 AI DevSpace 对话，
+					// 在开发者作品展览馆中发布作品（每月 +200）。全流程走 AI DevSpace 对话，
 					// 包含 AI 生成项目（10~30 分钟）+ GitCode 授权 + 发布。
 					res, err := task.RunGalleryPublish(task.GalleryOptions{})
 					if err != nil {
@@ -1358,14 +1368,14 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 							"label": taskLabel(name),
 							"ok":    false,
 							"msg":   err.Error(),
-							"steps": []map[string]any{{"name": "作品发布", "ok": false, "msg": err.Error()}},
+							"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagPublishGallery), "ok": false, "msg": err.Error()}},
 						}
 					}
 					return map[string]any{
 						"label": taskLabel(name),
 						"ok":    true,
 						"msg":   "作品已发布，+200 积分",
-						"steps": []map[string]any{{"name": "作品发布", "ok": true,
+						"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagPublishGallery), "ok": true,
 							"msg": res.WorkName + " → " + res.WorkURL, "detail": res}},
 					}
 				default:
@@ -1672,12 +1682,12 @@ const batchAllID = "all"
 //
 // 匹配串来自成长中心的真实 task_tag（2026-11-23 新版接口实测）。
 //
-// 新清单（10 项）：
+// 当前目录共 11 项：
 //
-//	DAILY   每日签到 / 体验AI DevSpace / 每日浏览一个鸿蒙案例 / Star一个鸿蒙案例代码仓
-//	WEEKLY  每周Star一个Agent代码仓 / 每周提Issue / 每周实践一次鸿蒙案例
+//	DAILY   每日签到 / 体验 AI DevSpace / 每日浏览一个鸿蒙案例 / Star一个鸿蒙案例代码仓 / 体验AI云原生实践案例
+//	WEEKLY  每周Star一个Agent开发实践中心代码仓 / 每周给该中心代码仓提 Issue / 每周实践一次鸿蒙案例 / 给AI云原生开发实践中心提 Issue
 //	MONTHLY 在开发者作品展览馆中发布作品
-//	LIMIT   Star开源项目Grape代码仓 / 报名华为ICT大赛创新赛
+//	LIMIT   Star开源项目Grape代码仓
 //
 // 注意：新清单**没有「每日发布文章」**，旧 blog 项已移除，
 // 否则整号预检永远判「没做完」，每天仍会白跑发文章。
@@ -1911,7 +1921,7 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 						return map[string]any{
 							"ok":  true,
 							"msg": "作品已发布：" + r.WorkName,
-							"steps": []map[string]any{{"name": "作品发布", "ok": true,
+							"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagPublishGallery), "ok": true,
 								"msg": r.WorkURL, "detail": r}},
 						}
 					}).(map[string]any)
@@ -2143,7 +2153,9 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	startAt := time.Now()
-	svcLog("[run] %s 请求「%s」", id, taskLabel(name))
+	if shouldLogRunRequest(name) {
+		svcLog("[run] %s 请求「%s」", id, taskLabel(name))
+	}
 
 	// 长任务（日常/周常/作品发布）走异步：同步跑要几分钟到几十分钟，
 	// HTTP 会超时，前端表现就是「点了没反应」。这里立即返回 job id，
@@ -2168,7 +2180,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	// GitCode 登录不需要华为云会话 —— 它用的是 GitCode 自己的账密，
 	// 走独立的 gitcode_profile。之前没排除它，导致点「绑定GitCode」会先
 	// 触发一次华为云自动登录（30-60 秒），用户以为卡死了。
-	if name != "keepalive" && name != "tasks" && name != "gitcode" {
+	if name != "keepalive" && name != "tasks" && name != "task-status" && name != "gitcode" {
 		alive, _, _ := s.probeAccount(id)
 		svcLog("[run] %s 「%s」会话检查: alive=%v（耗时 %s）",
 			id, taskLabel(name), alive, time.Since(startAt).Round(time.Millisecond))
@@ -2188,7 +2200,9 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	svcLog("[run] %s 「%s」开始执行任务体", id, taskLabel(name))
+	if shouldLogRunRequest(name) {
+		svcLog("[run] %s 「%s」开始执行任务体", id, taskLabel(name))
+	}
 
 	// keepalive 必须**在 s.mu 之外**执行。
 	//
@@ -2269,6 +2283,32 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	// 早先这里是 withAccountTry：拿不到锁就报「账号上下文被占用」。
 	// 那只是把「排队 10 分钟」换成了「直接失败」，用户还是查不了。
 	// 现在真正绕开锁，任何时候点都能秒回。
+	if name == "task-status" {
+		stateDir := filepath.Join(config.Root(), "accounts", id, "state")
+		gs, err := huawei.NewGrowSessionForAccount(stateDir)
+		if err != nil {
+			writeJSON(w, map[string]any{
+				"error":         "读取会话失败：" + err.Error(),
+				"tracked_tasks": trackedGrowTasks(nil),
+			})
+			return
+		}
+		tasks, err := gs.PersonalTasks()
+		if err != nil {
+			writeJSON(w, map[string]any{
+				"error":         "读取新版成长中心任务失败：" + err.Error(),
+				"tracked_tasks": trackedGrowTasks(nil),
+				"backend":       "grow-new",
+			})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"tracked_tasks": trackedGrowTasks(tasks),
+			"backend":       "grow-new",
+		})
+		return
+	}
+
 	if name == "tasks" || name == "beans" || name == "session" ||
 		name == "harmony-tasks" || name == "harmony-star" || name == "harmony-daily" ||
 		name == "harmony-bind" || name == "harmony-star-run" || name == "labs" {
@@ -2448,21 +2488,27 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 						"category":    t.CategoryName,
 					})
 				}
-				writeJSON(w, map[string]any{"tasks": list, "backend": "grow-new"})
+				writeJSON(w, map[string]any{
+					"tasks":         list,
+					"tracked_tasks": trackedGrowTasks(tasks),
+					"backend":       "grow-new",
+				})
 				return
 			} else {
 				// 旧接口已下线，不要再拿它兜底：TasksByStar 返回空列表会让
 				// 前端显示「没有任务」，把会话问题伪装成「这个号没任务」。
 				writeJSON(w, map[string]any{
-					"error":   "读取新版成长中心任务失败：" + terr.Error(),
-					"backend": "grow-new",
+					"error":         "读取新版成长中心任务失败：" + terr.Error(),
+					"backend":       "grow-new",
+					"tracked_tasks": trackedGrowTasks(nil),
 				})
 				return
 			}
 		} else {
 			writeJSON(w, map[string]any{
-				"error":   "读取会话失败：" + gerr.Error(),
-				"backend": "grow-new",
+				"error":         "读取会话失败：" + gerr.Error(),
+				"backend":       "grow-new",
+				"tracked_tasks": trackedGrowTasks(nil),
 			})
 			return
 		}
@@ -2743,7 +2789,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			return res
 
 		case "ict":
-			// 报名华为 ICT 大赛创新赛（新清单一次性 +350）。
+			// 旧版 ICT 创新赛状态查询（仅保留独立手动入口，不属于当前 11 项）。
 			// 只做只读探测：报名/实名为人工步骤，这里如实回报当前卡在哪一步。
 			res, err := task.ICTInnovationStatus(false)
 			if err != nil {
@@ -2758,7 +2804,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			return s.runWeekly()
 
 		case "gallery-publish":
-			// 作品展览馆发布（每月一次，+200 积分）。
+			// 在开发者作品展览馆中发布作品（每月 +200 积分）。
 			// 全流程走 AI DevSpace 对话：生成作品 → 装 skill →
 			// GitCode 授权 → 选活动 → 发布。
 			res, err := task.RunGalleryPublish(task.GalleryOptions{})
@@ -4117,19 +4163,12 @@ func summarize(content string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// runDaily 一键做所有日常任务。
-//
-// 日常 = 每天重置的任务：
-//   - 签到（每日签到）
-//   - 每日体验 AI DevSpace (+30)
-//   - 每日发布文章 (+60)
-//
-// 顺序有讲究：先签到再 DevSpace 再发文章。签到是纯 API 调用最快，
-// 发文最慢（要起浏览器），放最后免得拖慢整体反馈。
+// runDaily 一键执行当前 5 项每日任务。
+// 顺序为签到、DevSpace、鸿蒙浏览、鸿蒙 Star、AI 云原生案例。
 // RunDailyForCLI 供命令行调用的一键日常。
 //
-// 为什么需要它：定时任务 hwcloud-daily.sh 原来只跑 sign + devspace +
-// 查文章状态，不碰鸿蒙浏览 / 鸿蒙 Star —— 那两个是后来才加的，
+// 为什么需要它：定时任务 hwcloud-daily.sh 原来只跑签到、DevSpace 和旧博客检查，
+// 不碰鸿蒙案例浏览 / Star —— 那两个是后来才加的，
 // 加在 runDaily 里但脚本没调 runDaily，所以定时跑了却「每日任务没做」。
 //
 // 这里把 runDaily 包一层导出，CLI 就能复用同一份逻辑，
@@ -4244,7 +4283,7 @@ func RunBatchForCLI(name string) (result map[string]any) {
 					return map[string]any{
 						"ok":    true,
 						"msg":   "作品已发布：" + r.WorkName,
-						"steps": []map[string]any{{"name": "作品发布", "ok": true, "msg": r.WorkURL}},
+						"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagPublishGallery), "ok": true, "msg": r.WorkURL}},
 					}
 				}
 				return map[string]any{"error": "不支持的批量任务: " + name}
@@ -4402,21 +4441,21 @@ func (s *Server) runDaily() map[string]any {
 		return false
 	}
 
-	// 1. 签到（新版成长中心）
-	svcLog("[daily] 步骤1/5 签到…")
+	// 1/5. 每日签到
+	svcLog("[daily] 步骤1/5 %s…", huawei.GrowTagTitle(huawei.TagDailyLogin))
 	if res, err := s.growSign(); err != nil {
-		svcLog("[daily] 签到失败: %v", err)
-		steps = append(steps, map[string]any{"name": "签到", "ok": false, "msg": err.Error()})
+		svcLog("[daily] %s失败: %v", huawei.GrowTagTitle(huawei.TagDailyLogin), err)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDailyLogin), "ok": false, "msg": err.Error()})
 	} else if already, _ := res["already"].(bool); already {
-		svcLog("[daily] 签到：今日已签到")
-		steps = append(steps, map[string]any{"name": "签到", "ok": true, "msg": "今日已签到"})
+		svcLog("[daily] %s：今日已完成", huawei.GrowTagTitle(huawei.TagDailyLogin))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDailyLogin), "ok": true, "msg": "今日已完成"})
 	} else if signed, _ := res["signed"].(bool); signed {
 		msg, _ := res["msg"].(string)
-		svcLog("[daily] %s", msg)
-		steps = append(steps, map[string]any{"name": "签到", "ok": true, "msg": msg})
+		svcLog("[daily] %s：%s", huawei.GrowTagTitle(huawei.TagDailyLogin), msg)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDailyLogin), "ok": true, "msg": msg})
 	} else {
-		svcLog("[daily] 签到未生效: %v", res)
-		steps = append(steps, map[string]any{"name": "签到", "ok": false, "msg": "签到未生效"})
+		svcLog("[daily] %s未生效: %v", huawei.GrowTagTitle(huawei.TagDailyLogin), res)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDailyLogin), "ok": false, "msg": "签到未生效"})
 	}
 
 	// 2. DevSpace
@@ -4424,25 +4463,20 @@ func (s *Server) runDaily() map[string]any {
 	// 必须走浏览器：纯协议的 /api/track/visit + /api/track/aishell_click
 	// 虽然返回 success，但成长中心判定不通过（它认页面行为事件）。
 	// 实测 2026-11-07 浏览器打开实践中心 → 点「前往AI DevSpace实践」
-	// → 进入 AI 开发者空间后，成长中心「每日体验AI DevSpace」变成已完成。
-	if !skipIfDone("DevSpace", huawei.TagDevSpace) {
-		svcLog("[daily] 步骤2/5 DevSpace（浏览器）…")
+	// → 进入 AI 开发者空间后，成长中心「体验 AI DevSpace」变成已完成。
+	if !skipIfDone(huawei.GrowTagTitle(huawei.TagDevSpace), huawei.TagDevSpace) {
+		svcLog("[daily] 步骤2/5 %s（浏览器）…", huawei.GrowTagTitle(huawei.TagDevSpace))
 		if res, err := task.RunDevSpaceBrowser(nil, false); err != nil {
-			svcLog("[daily] DevSpace 失败: %v", err)
-			steps = append(steps, map[string]any{"name": "DevSpace", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败: %v", huawei.GrowTagTitle(huawei.TagDevSpace), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDevSpace), "ok": false, "msg": err.Error()})
 		} else {
-			svcLog("[daily] DevSpace 已通过浏览器体验")
-			steps = append(steps, map[string]any{"name": "DevSpace", "ok": true, "msg": "已体验", "detail": res})
+			svcLog("[daily] %s已完成", huawei.GrowTagTitle(huawei.TagDevSpace))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagDevSpace), "ok": true, "msg": "已完成", "detail": res})
 		}
 	}
 
-	// 3. 发文章
-	//
-	// 2026-11-23 新任务清单里已经**没有**「每日发布文章」这一项
-	// （新清单是 签到 / DevSpace / 鸿蒙浏览 / 鸿蒙Star + 周常/月度）。
-	// 如果还按旧逻辑每天发一篇，就是往公开博客无意义刷内容，
-	// 而且不会加任何积分 —— 所以这里只在「旧清单仍要求发文章」时才做：
-	// 即新站任务列表里明确存在发文章类任务（tag 含 blog）。
+	// 旧版博客任务兼容流程已停用，保留源码便于恢复；当前 11 项目录不含博客。
+	/*
 	needBlog := false
 	if growState.OK {
 		for tag, t := range growState.Tasks {
@@ -4476,8 +4510,9 @@ func (s *Server) runDaily() map[string]any {
 	} else {
 		svcLog("[daily] 新任务清单无发文章项，跳过")
 	}
+	*/
 
-	// 4/5. 鸿蒙实践中心的每日任务（浏览器，各约 40 秒 / 1 分钟）
+	// 3/5. 每日浏览一个鸿蒙案例
 	//
 	// 这两个是独立的成长中心（harmonybp.developer.huaweicloud.com），
 	// 和上面三个任务不共享状态，失败不影响其它步骤。
@@ -4488,47 +4523,47 @@ func (s *Server) runDaily() map[string]any {
 	//   - Star：必须走「案例详情页 → GitCode 仓库页 → 点 Star」，
 	//     且每日要 Star 一个不同仓库（重复 star 同一仓不产生新记录）。
 	//
-	// 注意 dwell 要真的耗 30 秒，所以放在最后，避免拖慢前面的任务。
+	// 案例浏览需要真实停留一段时间；把它安排在 DevSpace 之后，减少前序步骤等待。
 	stateDir := filepath.Join(config.Root(), "accounts", config.AccountID(), "state")
 
-	if !skipIfDone("鸿蒙浏览案例", huawei.TagHMDailyCaseView) {
-		svcLog("[daily] 步骤4/5 鸿蒙每日浏览案例（浏览器）…")
+	if !skipIfDone(huawei.GrowTagTitle(huawei.TagHMDailyCaseView), huawei.TagHMDailyCaseView) {
+		svcLog("[daily] 步骤3/5 %s（浏览器）…", huawei.GrowTagTitle(huawei.TagHMDailyCaseView))
 		if sess, err := huawei.NewForAccount(stateDir); err != nil {
-			svcLog("[daily] 鸿蒙浏览失败（建会话）: %v", err)
-			steps = append(steps, map[string]any{"name": "鸿蒙浏览案例", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败（建会话）: %v", huawei.GrowTagTitle(huawei.TagHMDailyCaseView), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMDailyCaseView), "ok": false, "msg": err.Error()})
 		} else if res, err := task.RunHarmonyDwellBrowser(sess, false, 60); err != nil {
-			svcLog("[daily] 鸿蒙浏览失败: %v", err)
-			steps = append(steps, map[string]any{"name": "鸿蒙浏览案例", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败: %v", huawei.GrowTagTitle(huawei.TagHMDailyCaseView), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMDailyCaseView), "ok": false, "msg": err.Error()})
 		} else if done, _ := res["done"].(bool); done || res["already"] == true {
-			svcLog("[daily] 鸿蒙浏览完成")
-			steps = append(steps, map[string]any{"name": "鸿蒙浏览案例", "ok": true, "msg": "+10", "detail": res})
+			svcLog("[daily] %s完成", huawei.GrowTagTitle(huawei.TagHMDailyCaseView))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMDailyCaseView), "ok": true, "msg": "+10", "detail": res})
 		} else {
 			msg, _ := res["msg"].(string)
-			svcLog("[daily] 鸿蒙浏览未完成: %s", msg)
-			steps = append(steps, map[string]any{"name": "鸿蒙浏览案例", "ok": false, "msg": msg, "detail": res})
+			svcLog("[daily] %s未完成: %s", huawei.GrowTagTitle(huawei.TagHMDailyCaseView), msg)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMDailyCaseView), "ok": false, "msg": msg, "detail": res})
 		}
 	}
 
-	// 用精确 tag 判断，避免与周常「每周Star一个Agent开发实践中心代码仓」混淆。
-	if !skipIfDone("鸿蒙Star", huawei.TagHMStarCaseRepo) {
-		svcLog("[daily] 步骤5/5 鸿蒙 Star 案例仓（浏览器）…")
+	// 用精确 tag 判断，避免与周常 Star Agent 代码仓混淆。
+	if !skipIfDone(huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), huawei.TagHMStarCaseRepo) {
+		svcLog("[daily] 步骤4/5 %s（浏览器）…", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo))
 		if sess, err := huawei.NewForAccount(stateDir); err != nil {
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": err.Error()})
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": err.Error()})
 		} else if res, err := s.runHarmonyStarBrowserWithRelogin(sess, stateDir); err != nil {
-			svcLog("[daily] 鸿蒙Star失败: %v", err)
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败: %v", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": err.Error()})
 		} else if done, _ := res["completed"].(bool); done || res["already"] == true {
-			svcLog("[daily] 鸿蒙Star完成")
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": true, "msg": "+30", "detail": res})
+			svcLog("[daily] %s完成", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": true, "msg": "+30", "detail": res})
 		} else if need, _ := res["need_binding"].(bool); need {
-			svcLog("[daily] 鸿蒙Star需要先绑定 GitCode")
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": "需要先绑定 GitCode"})
+			svcLog("[daily] %s需要先绑定 GitCode", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": "需要先绑定 GitCode"})
 		} else if pending, _ := res["pending_check"].(bool); pending {
 			// Star 已经真的点上了，只是华为云侧还没同步到。这不是失败，
 			// 但也还不能算成功 —— 重复点会变成取消 Star，所以留给下次跑。
 			msg, _ := res["msg"].(string)
-			svcLog("[daily] 鸿蒙Star待同步: %s", msg)
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": msg, "detail": res})
+			svcLog("[daily] %s待同步: %s", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), msg)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": msg, "detail": res})
 		} else {
 			// 失败时把核验细节打出来。
 			//
@@ -4540,7 +4575,8 @@ func (s *Server) runDaily() map[string]any {
 			// 2026-11-14 踩过：日志只写 "missing=<nil> failed=<nil> attempts=<nil>"，
 			// 完全看不出是「没 star 成功」还是「star 了但核验没同步」，
 			// 排查要重新翻代码。这里把 reason/msg/tried 一起打出来。
-			svcLog("[daily] 鸿蒙Star未完成: reason=%v msg=%v missing=%v failed=%v check_attempts=%v tried=%d",
+			svcLog("[daily] %s未完成: reason=%v msg=%v missing=%v failed=%v check_attempts=%v tried=%d",
+				huawei.GrowTagTitle(huawei.TagHMStarCaseRepo),
 				res["reason"], res["msg"], res["missing"], res["failed"],
 				res["check_attempts"], lenAnySlice(res["tried"]))
 			msg := "核验未通过"
@@ -4550,29 +4586,29 @@ func (s *Server) runDaily() map[string]any {
 			if m, ok := res["missing"].([]string); ok && len(m) > 0 {
 				msg = fmt.Sprintf("核验未通过（缺少 %v）", m)
 			}
-			steps = append(steps, map[string]any{"name": "鸿蒙Star", "ok": false, "msg": msg, "detail": res})
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": msg, "detail": res})
 		}
 	}
 
-	// 6. AI云原生浏览案例（每日 +30）
+	// 5/5. 体验AI云原生实践案例
 	//
 	// 2026-12-03 新增：体验AI云原生实践案例，类似鸿蒙浏览。
 	// 由于不确定实际的 task_key，这里用推测的 tag 进行检查。
-	if !skipIfDone("AI云原生浏览案例", huawei.TagAIDevDailyCaseView) {
-		svcLog("[daily] 步骤6/6 AI云原生浏览案例（浏览器）…")
+	if !skipIfDone(huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), huawei.TagAIDevDailyCaseView) {
+		svcLog("[daily] 步骤5/5 %s（浏览器）…", huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView))
 		if sess, err := huawei.NewForAccount(stateDir); err != nil {
-			svcLog("[daily] AI云原生浏览失败（建会话）: %v", err)
-			steps = append(steps, map[string]any{"name": "AI云原生浏览案例", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败（建会话）: %v", huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), "ok": false, "msg": err.Error()})
 		} else if res, err := task.RunAidevCaseView(sess, false, 60); err != nil {
-			svcLog("[daily] AI云原生浏览失败: %v", err)
-			steps = append(steps, map[string]any{"name": "AI云原生浏览案例", "ok": false, "msg": err.Error()})
+			svcLog("[daily] %s失败: %v", huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), "ok": false, "msg": err.Error()})
 		} else if done, _ := res["done"].(bool); done || res["already"] == true {
-			svcLog("[daily] AI云原生浏览完成")
-			steps = append(steps, map[string]any{"name": "AI云原生浏览案例", "ok": true, "msg": "+30", "detail": res})
+			svcLog("[daily] %s完成", huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), "ok": true, "msg": "+30", "detail": res})
 		} else {
 			msg, _ := res["msg"].(string)
-			svcLog("[daily] AI云原生浏览未完成: %s", msg)
-			steps = append(steps, map[string]any{"name": "AI云原生浏览案例", "ok": false, "msg": msg, "detail": res})
+			svcLog("[daily] %s未完成: %s", huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), msg)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevDailyCaseView), "ok": false, "msg": msg, "detail": res})
 		}
 	}
 
@@ -4580,18 +4616,7 @@ func (s *Server) runDaily() map[string]any {
 	return summarizeSteps("日常", steps)
 }
 
-// runWeekly 一键做所有周常任务。
-//
-// 周常 = 每周重置、且能自动化的任务：
-//   - 每周实践一个实验 (+50)
-//   - 每周给代码仓提 Issue (+60)
-//
-// 不做的（需要人工参与，无法自动化）：
-//   - 每周通过一项微认证 (+200)：要真的去学堂考试
-//   - 在开发者作品展览馆发布作品 (+200)：要提交作品审核
-//   - 每周参与开发者赛事 (+100) / 开发者赛事晋级 (+200)：要报名比赛
-//   - 建议被采纳/被实现 (+60/+200)：取决于官方是否采纳
-//   - 每周Star一个代码仓 (+50)：接口未实现（已手动完成过）
+// runWeekly 执行当前目录中的每周任务，并检查一次性 Grape 任务。
 func (s *Server) runWeekly() map[string]any {
 	steps := []map[string]any{}
 	wStart := time.Now()
@@ -4600,6 +4625,7 @@ func (s *Server) runWeekly() map[string]any {
 	// 会话检查已由 startJob 在进入 withAccount 之前完成。
 	svcLog("[weekly] 开始（账号 %s）", config.AccountID())
 
+	/* 旧版云实验兼容流程：当前 11 项目录中已没有该任务，保留源码但停用。
 	// 1. 云实验（旧任务「每周实践一个实验」）
 	//
 	// 先查任务是否已完成 —— 华为云实验每次开始都会消耗「今日免费名额」，
@@ -4656,9 +4682,10 @@ func (s *Server) runWeekly() map[string]any {
 		}
 	}
 
-issueStep:
+	issueStep:
+	*/
 
-	// 2. 提 Issue
+	// 1/5. 每周给Agent开发实践中心代码仓提 Issue
 	//
 	// 同样先查任务状态。GitCode 提 Issue 是公开动作，本周已达标就不必再发，
 	// 免得往仓库里刷重复内容。
@@ -4667,77 +4694,77 @@ issueStep:
 	// 页面加载时会自己换新 access_token，主动重登反而会触发网易易盾
 	// 「拖白球避障」验证码（很难自动过），拖慢甚至搞挂整个周常。
 	// 只有真正提交失败时才重登一次。
-	svcLog("[weekly] 步骤2/8 提Issue：查询完成状态…")
+	svcLog("[weekly] 步骤1/5 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagIssuePracticeRepo) {
-		svcLog("[weekly] 提Issue 本周已完成，跳过")
-		steps = append(steps, map[string]any{"name": "提Issue", "ok": true, "msg": "本周已完成，跳过"})
+		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": true, "msg": "本周已完成，跳过"})
 	} else if raw, err := os.ReadFile(filepath.Join(config.DataDir(), "issue_feature.md")); err != nil {
-		svcLog("[weekly] 提Issue 缺少 issue_feature.md")
-		steps = append(steps, map[string]any{"name": "提Issue", "ok": false, "msg": "缺少 data/issue_feature.md"})
+		svcLog("[weekly] %s缺少 issue_feature.md", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false, "msg": "缺少 data/issue_feature.md"})
 	} else if title, body := parseBlogMarkdown(string(raw)); title == "" {
-		steps = append(steps, map[string]any{"name": "提Issue", "ok": false, "msg": "内容缺少 # 标题"})
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false, "msg": "内容缺少 # 标题"})
 	} else if res, err := task.CreateIssue(title, body, "feature", true, false); err == nil {
-		svcLog("[weekly] 提Issue 成功: %v", res["url"])
-		steps = append(steps, map[string]any{"name": "提Issue", "ok": true, "msg": "已提交", "detail": res})
+		svcLog("[weekly] %s成功: %v", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), res["url"])
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": true, "msg": "已提交", "detail": res})
 	} else if acc, ok := s.store.Get(config.AccountID()); ok && acc.GitCodeUser != "" && acc.GitCodePass != "" {
-		svcLog("[weekly] 提Issue 首次失败(%v)，尝试 GitCode 重登", err)
+		svcLog("[weekly] %s首次失败(%v)，尝试 GitCode 重登", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), err)
 		// 提交失败且存了账密 → 重登一次再试
 		if _, lerr := task.LoginGitCodeAuto(acc.GitCodeUser, acc.GitCodePass, 180); lerr != nil {
 			svcLog("[weekly] GitCode 重登失败: %v", lerr)
 			steps = append(steps, map[string]any{
-				"name": "提Issue", "ok": false,
+				"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false,
 				"msg": "提交失败(" + err.Error() + ")，GitCode 自动重登也失败: " + lerr.Error(),
 			})
 		} else if res, err2 := task.CreateIssue(title, body, "feature", true, false); err2 != nil {
 			svcLog("[weekly] 重登后仍失败: %v", err2)
 			steps = append(steps, map[string]any{
-				"name": "提Issue", "ok": false,
+				"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false,
 				"msg": "重登后仍失败: " + err2.Error(),
 			})
 		} else {
-			svcLog("[weekly] 重登后提Issue 成功: %v", res["url"])
-			steps = append(steps, map[string]any{"name": "提Issue", "ok": true, "msg": "已提交（重登后）", "detail": res})
+			svcLog("[weekly] 重登后%s成功: %v", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), res["url"])
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": true, "msg": "已提交（重登后）", "detail": res})
 		}
 	} else {
-		svcLog("[weekly] 提Issue 失败: %v", err)
-		steps = append(steps, map[string]any{"name": "提Issue", "ok": false, "msg": err.Error()})
+		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), err)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false, "msg": err.Error()})
 	}
 
-	// 3. Star 仓库
+	// 2/5. 每周Star一个Agent开发实践中心代码仓
 	//
 	// 每次挑组织下第一个**还没 star 过**的仓库 —— 这样每周跑都会选到
 	// 一个新的，不会重复 star 同一个。判据只能靠打开仓库页读按钮文字
 	// （Star / Starred），接口侧拿不到已 star 状态，原因见 task.StarRepo 注释。
-	svcLog("[weekly] 步骤3/8 Star仓库：查询完成状态…")
+	svcLog("[weekly] 步骤2/5 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagStarPracticeRepo))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagStarPracticeRepo) {
-		svcLog("[weekly] Star仓库本周已完成，跳过")
-		steps = append(steps, map[string]any{"name": "Star仓库", "ok": true, "msg": "本周已完成，跳过"})
+		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagStarPracticeRepo))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": true, "msg": "本周已完成，跳过"})
 	} else if res, err := task.StarRepo(false); err != nil {
-		svcLog("[weekly] Star仓库失败: %v", err)
-		steps = append(steps, map[string]any{"name": "Star仓库", "ok": false, "msg": err.Error()})
+		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagStarPracticeRepo), err)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": false, "msg": err.Error()})
 	} else if ok, _ := res["ok"].(bool); ok {
-		svcLog("[weekly] Star仓库成功: %v", res["repo"])
-		steps = append(steps, map[string]any{"name": "Star仓库", "ok": true, "msg": "已 Star " + fmt.Sprint(res["repo"]), "detail": res})
+		svcLog("[weekly] %s成功: %v", huawei.GrowTagTitle(huawei.TagStarPracticeRepo), res["repo"])
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": true, "msg": "已 Star " + fmt.Sprint(res["repo"]), "detail": res})
 	} else {
-		svcLog("[weekly] Star仓库未完成: %v", res["result"])
-		steps = append(steps, map[string]any{"name": "Star仓库", "ok": false, "msg": fmt.Sprint(res["result"])})
+		svcLog("[weekly] %s未完成: %v", huawei.GrowTagTitle(huawei.TagStarPracticeRepo), res["result"])
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": false, "msg": fmt.Sprint(res["result"])})
 	}
 
-	// 4. Star 开源项目 Grape（一次性任务 +50）
+	// 3/5. Star开源项目Grape代码仓（一次性任务 +50）
 	//
 	// 2026-11-23 新增。Grape 是 GitHub 上的开源仓库，
 	// 任务判定看 GitHub Star 行为（与华为云账号绑定）。
 	// 已完成就跳过；没完成走 task.StarGrapeRepo。
-	svcLog("[weekly] 步骤4/8 Star Grape 开源仓（一次性）…")
+	svcLog("[weekly] 步骤3/5 %s（一次性）…", huawei.GrowTagTitle(huawei.TagGrapeOpenSource))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagGrapeOpenSource) {
-		svcLog("[weekly] Grape 已 Star，跳过")
-		steps = append(steps, map[string]any{"name": "Star Grape", "ok": true, "msg": "已完成，跳过"})
+		svcLog("[weekly] %s已完成，跳过", huawei.GrowTagTitle(huawei.TagGrapeOpenSource))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": true, "msg": "已完成，跳过"})
 	} else if res, err := task.StarGrapeRepo(false); err != nil {
-		svcLog("[weekly] Star Grape 失败: %v", err)
-		steps = append(steps, map[string]any{"name": "Star Grape", "ok": false, "msg": err.Error()})
+		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), err)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": false, "msg": err.Error()})
 	} else if ok, _ := res["ok"].(bool); ok {
-		svcLog("[weekly] Star Grape 成功: %v", res["repo"])
-		steps = append(steps, map[string]any{"name": "Star Grape", "ok": true, "msg": "已 Star " + fmt.Sprint(res["repo"]), "detail": res})
+		svcLog("[weekly] %s成功: %v", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), res["repo"])
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": true, "msg": "已 Star " + fmt.Sprint(res["repo"]), "detail": res})
 	} else {
 		msg, _ := res["msg"].(string)
 		// 没绑 GitHub 时这一步只能人工（绑定 + 点 Star 都在 GitHub 侧）。
@@ -4745,10 +4772,11 @@ issueStep:
 		if needBind, _ := res["need_bind"].(bool); needBind {
 			res["need_manual"] = true
 		}
-		svcLog("[weekly] Star Grape 未完成: %s", msg)
-		steps = append(steps, map[string]any{"name": "Star Grape", "ok": false, "msg": msg, "detail": res})
+		svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), msg)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": false, "msg": msg, "detail": res})
 	}
 
+	/* 旧版开发者活动兼容流程：当前任务目录没有此项，保留源码但停用。
 	// 5. 开发者活动：报名一个进行中的活动
 	//
 	// 2026-11-23 新清单里没有「参加开发者活动」「开发者赛事」，
@@ -4779,6 +4807,7 @@ issueStep:
 		steps = append(steps, map[string]any{"name": "开发者活动", "ok": false, "msg": fmt.Sprint(res["result"])})
 	}
 
+	// 旧版 ICT/开发者赛事兼容流程：当前任务目录没有此项，保留源码但停用。
 	// 6. 开发者赛事：报名 + 提交作品
 	//
 	// 链路较长（列表 → 报名表 → 作品提交页 → 上传 zip），
@@ -4806,54 +4835,56 @@ issueStep:
 		}
 	}
 
-	// 7. 鸿蒙实践中心：每周实践一次鸿蒙案例（新清单 WEEKLY +100）
+	*/
+
+	// 4/5. 每周实践一次鸿蒙案例
 	//
 	// 2026-11-23 新增/改名：要求「打开案例详情页 → 云端实践 → 作业中心
 	// 完成项目创建和 git 仓代码拉取，最终成功编译打包」，且每周需不同案例。
 	// 这条比旧的「云端实践」更重，必须先查新站状态再跑。
-	svcLog("[weekly] 步骤7/8 鸿蒙每周实践案例…")
+	svcLog("[weekly] 步骤4/5 %s…", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagHMWeeklyCase) {
-		svcLog("[weekly] 鸿蒙每周实践本周已完成，跳过")
-		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": true, "msg": "本周已完成，跳过"})
+		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": true, "msg": "本周已完成，跳过"})
 	} else if res, err := task.RunCloudPractice(false); err != nil {
-		svcLog("[weekly] 鸿蒙每周实践失败: %v", err)
-		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": false, "msg": err.Error()})
+		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), err)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": err.Error()})
 	} else if ok, _ := res["ok"].(bool); ok {
 		msg, _ := res["msg"].(string)
 		if msg == "" {
 			msg = "环境已就绪"
 		}
-		svcLog("[weekly] 鸿蒙每周实践完成: %s", msg)
-		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": true, "msg": msg, "detail": res})
+		svcLog("[weekly] %s完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": true, "msg": msg, "detail": res})
 	} else {
 		msg, _ := res["msg"].(string)
-		svcLog("[weekly] 鸿蒙每周实践未完成: %s", msg)
-		steps = append(steps, map[string]any{"name": "鸿蒙每周实践", "ok": false, "msg": msg, "detail": res})
+		svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": msg, "detail": res})
 	}
 
-	// 8. AI云原生提Issue（每周 +60）
+	// 给AI云原生开发实践中心提 Issue（每周 +60）。
 	//
 	// 2026-12-03 新增：给AI云原生开发实践中心提Issue。
-	// 类似鸿蒙提Issue，但目标平台是 aidevbp.developer.huaweicloud.com。
-	svcLog("[weekly] 步骤8/8 AI云原生提Issue…")
+	// 目标平台是 aidevbp.developer.huaweicloud.com。
+	svcLog("[weekly] 步骤5/5 %s…", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagAIDevWeeklyIssue) {
-		svcLog("[weekly] AI云原生提Issue 本周已完成，跳过")
-		steps = append(steps, map[string]any{"name": "AI云原生提Issue", "ok": true, "msg": "本周已完成，跳过"})
+		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
+		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": true, "msg": "本周已完成，跳过"})
 	} else {
 		stateDir := filepath.Join(config.Root(), "accounts", config.AccountID(), "state")
 		if sess, err := huawei.NewForAccount(stateDir); err != nil {
-			svcLog("[weekly] AI云原生提Issue失败（建会话）: %v", err)
-			steps = append(steps, map[string]any{"name": "AI云原生提Issue", "ok": false, "msg": err.Error()})
+			svcLog("[weekly] %s失败（建会话）: %v", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": false, "msg": err.Error()})
 		} else if res, err := task.RunAidevIssue(sess, false); err != nil {
-			svcLog("[weekly] AI云原生提Issue失败: %v", err)
-			steps = append(steps, map[string]any{"name": "AI云原生提Issue", "ok": false, "msg": err.Error()})
+			svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), err)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": false, "msg": err.Error()})
 		} else if done, _ := res["done"].(bool); done || res["already"] == true {
-			svcLog("[weekly] AI云原生提Issue完成")
-			steps = append(steps, map[string]any{"name": "AI云原生提Issue", "ok": true, "msg": "+60", "detail": res})
+			svcLog("[weekly] %s完成", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": true, "msg": "+60", "detail": res})
 		} else {
 			msg, _ := res["msg"].(string)
-			svcLog("[weekly] AI云原生提Issue未完成: %s", msg)
-			steps = append(steps, map[string]any{"name": "AI云原生提Issue", "ok": false, "msg": msg, "detail": res})
+			svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), msg)
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": false, "msg": msg, "detail": res})
 		}
 	}
 

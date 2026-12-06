@@ -17,7 +17,7 @@ import (
 	"hwcloud/internal/huawei"
 )
 
-// 作品展览馆发布任务（每月一次，+200 积分）。
+// 「在开发者作品展览馆中发布作品」（每月 +200 积分）。
 //
 // 全流程走 AI DevSpace 的 AI Shell 对话，不直调接口：
 //   1. 发创作口令 → AI 用 CodeArts 生成项目并启动服务

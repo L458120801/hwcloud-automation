@@ -37,8 +37,8 @@ func usage() {
   delete         删除已发布文章（--draft 删草稿）
   devspace       上报「体验 AI DevSpace」行为
   notify         仅通知已结束任务（只查询积分，不执行业务）
-  daily          一键日常（签到+DevSpace+发文章+鸿蒙浏览+鸿蒙Star）
-  weekly         一键周常（云实验+Issue+Star+活动+赛事+鸿蒙云端实践）
+  daily          一键日常（执行当前 5 项每日任务）
+  weekly         一键周常（执行当前 4 项每周任务，并检查一次性 Grape）
   status         实践中心账号与 GitCode 绑定状态
   bind           绑定 GitCode 账号（--gitcode <用户名>）
   keepalive      用持久化 profile 刷新会话（失效时自动续期）
@@ -52,7 +52,7 @@ func usage() {
   issue          创建 GitCode Issue
   star           给实践中心仓库点 Star（自动挑未 star 的）
   eventjoin      报名一个进行中的开发者活动
-  gallery-publish 作品展览馆发布作品（AI 随机选题，每月一次 +200）
+  gallery-publish 在开发者作品展览馆中发布作品（每月 +200）
   all            全部账号批量执行（all daily|weekly|gallery-publish|keepalive）
 `)
 }
@@ -698,7 +698,7 @@ func Main(args []string) int {
 		return 0
 
 	case "daily":
-		// 一键日常：签到 + DevSpace + 发文章 + 鸿蒙浏览 + 鸿蒙 Star。
+		// 一键日常：执行当前 5 项每日任务。
 		// 和面板上那个「一键日常」是同一份逻辑（web.RunDailyForCLI）。
 		//
 		// 为什么要重定向 stdout：
@@ -718,7 +718,7 @@ func Main(args []string) int {
 		return 0
 
 	case "weekly":
-		// 一键周常：云实验 + 提Issue + Star仓库 + 活动 + 赛事 + 鸿蒙云端实践。
+		// 一键周常：执行当前 4 项每周任务，并检查一次性 Grape。
 		// 同样重定向 stdout，理由见上面 daily 分支的注释。
 		result := runWithStdoutToStderr(web.RunWeeklyForCLI)
 		printJSON(result)
@@ -979,9 +979,9 @@ func Main(args []string) int {
 		return 0
 
 	case "gallery-publish":
-		// 作品展览馆发布（每月一次，+200 积分）。
+		// 在开发者作品展览馆中发布作品（每月 +200 积分）。
 		//
-		// 和面板「展览馆发布」按钮走同一个 task.RunGalleryPublish。
+		// 和面板「在开发者作品展览馆中发布作品」按钮走同一个 task.RunGalleryPublish。
 		// 加 CLI 入口的原因：面板有登录鉴权，定时/排障时不便从外部 POST；
 		// 而且系统定时任务本来就走 CLI（见 hwcloud-daily.sh）。
 		//

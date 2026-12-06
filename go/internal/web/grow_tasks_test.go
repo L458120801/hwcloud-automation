@@ -7,6 +7,64 @@ import (
 	"hwcloud/internal/huawei"
 )
 
+func TestReadOnlyTaskQueriesAreExcludedFromRunLogs(t *testing.T) {
+	for _, name := range []string{"tasks", "task-status"} {
+		if shouldLogRunRequest(name) {
+			t.Errorf("%q should not emit generic task-run logs", name)
+		}
+	}
+	if !shouldLogRunRequest("daily") {
+		t.Fatal("real task execution logs must remain enabled")
+	}
+}
+
+func TestTrackedGrowTasksPreservesUnknownStates(t *testing.T) {
+	done, pending := true, false
+	got := trackedGrowTasks([]huawei.GrowTask{
+		{TaskTag: huawei.TagDailyLogin, Points: 10, IsFinish: &done},
+		{TaskTag: huawei.TagDevSpace, Points: 30, IsFinish: &pending},
+		{TaskTag: huawei.TagHMDailyCaseView, Points: 40},
+		{TaskTag: "ai_native_daily_case", IsFinish: &done},
+		{TaskTag: "ai_native_weekly_issue", IsFinish: &done},
+	})
+	if len(got) != 11 {
+		t.Fatalf("tracked task count = %d, want 11", len(got))
+	}
+	statuses := make(map[string]string, len(got))
+	byTag := make(map[string]trackedGrowTask, len(got))
+	for _, item := range got {
+		statuses[item.Tag] = item.Status
+		byTag[item.Tag] = item
+	}
+	if statuses[huawei.TagDailyLogin] != "done" {
+		t.Errorf("done task status = %q, want done", statuses[huawei.TagDailyLogin])
+	}
+	if statuses[huawei.TagDevSpace] != "pending" {
+		t.Errorf("pending task status = %q, want pending", statuses[huawei.TagDevSpace])
+	}
+	if statuses[huawei.TagHMDailyCaseView] != "unknown" {
+		t.Errorf("nil finish status = %q, want unknown", statuses[huawei.TagHMDailyCaseView])
+	}
+	if statuses[huawei.TagAIDevDailyCaseView] != "done" {
+		t.Errorf("daily AI cloud task status = %q, want done", statuses[huawei.TagAIDevDailyCaseView])
+	}
+	if statuses[huawei.TagAIDevWeeklyIssue] != "done" {
+		t.Errorf("weekly AI cloud task status = %q, want done", statuses[huawei.TagAIDevWeeklyIssue])
+	}
+	if points := byTag[huawei.TagDailyLogin].Points; points == nil || *points != 10 {
+		t.Errorf("daily login points = %v, want 10", points)
+	}
+	if points := byTag[huawei.TagHMDailyCaseView].Points; points == nil || *points != 40 {
+		t.Errorf("task points should be preserved when status is unknown, got %v", points)
+	}
+	if points := byTag[huawei.TagHMStarCaseRepo].Points; points != nil {
+		t.Errorf("missing task points = %d, want nil", *points)
+	}
+	if statuses["missing-tag"] != "" {
+		t.Errorf("untracked task should not be added to the catalog, got %q", statuses["missing-tag"])
+	}
+}
+
 // TestGrowTaskStateSemantics 验证新站任务完成判定的边界：
 //   - is_finish=true 才算完成（nil / false 都不算）
 //   - 缺少 tag 时不误判为完成
@@ -32,6 +90,27 @@ func TestGrowTaskStateSemantics(t *testing.T) {
 	bad := growTaskState{}
 	if bad.growDone(huawei.TagDailyLogin) {
 		t.Fatal("failed state must not report done")
+	}
+}
+
+func TestGrowStateFromPersonalTasksIncludesUnlistedAITags(t *testing.T) {
+	done, pending := true, false
+	st := growStateFromPersonalTasks([]huawei.GrowTask{
+		{TaskTag: huawei.TagAIDevDailyCaseView, IsFinish: &done},
+		{TaskTag: huawei.TagAIDevWeeklyIssue, IsFinish: &pending},
+	})
+
+	if !st.OK {
+		t.Fatal("successful personal task response should produce an OK state")
+	}
+	if !st.growDone(huawei.TagAIDevDailyCaseView) {
+		t.Error("completed AI daily task must be available to execution prechecks")
+	}
+	if st.growDone(huawei.TagAIDevWeeklyIssue) {
+		t.Error("pending AI weekly task must remain pending")
+	}
+	if _, ok := st.Tasks[huawei.TagAIDevWeeklyIssue]; !ok {
+		t.Error("pending AI weekly task tag must be retained in the personal state map")
 	}
 }
 

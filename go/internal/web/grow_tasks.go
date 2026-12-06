@@ -22,6 +22,44 @@ type growTaskState struct {
 	Tasks map[string]huawei.GrowTask // tag -> task
 }
 
+type trackedGrowTask struct {
+	Tag    string `json:"tag"`
+	Title  string `json:"title"`
+	Cycle  string `json:"cycle"`
+	Status string `json:"status"` // done / pending / unknown
+	Points *int   `json:"points,omitempty"`
+}
+
+func trackedGrowTasks(tasks []huawei.GrowTask) []trackedGrowTask {
+	byTag := make(map[string]huawei.GrowTask, len(tasks))
+	for _, task := range tasks {
+		byTag[task.TaskTag] = task
+	}
+
+	tracked := make([]trackedGrowTask, 0, len(huawei.GrowTaskCatalog))
+	for _, def := range huawei.GrowTaskCatalog {
+		item := trackedGrowTask{
+			Tag:    def.Tag,
+			Title:  def.Title,
+			Cycle:  def.CycleType,
+			Status: "unknown",
+		}
+		if task, ok := byTag[def.Tag]; ok {
+			points := task.Points
+			item.Points = &points
+			if task.IsFinish != nil {
+				if *task.IsFinish {
+					item.Status = "done"
+				} else {
+					item.Status = "pending"
+				}
+			}
+		}
+		tracked = append(tracked, item)
+	}
+	return tracked
+}
+
 // loadGrowState 取当前账号的新站任务状态（在 withAccount 内调用）。
 func loadGrowState() growTaskState {
 	st := growTaskState{Tasks: map[string]huawei.GrowTask{}}
@@ -30,15 +68,22 @@ func loadGrowState() growTaskState {
 		st.Err = err.Error()
 		return st
 	}
-	tasks, err := sess.Tasks()
+	// Execution prechecks need the full personal status list. Tasks() applies
+	// the public catalog filter for the user-facing task list and can omit
+	// internal tasks such as the two AI-native tasks tracked by the panel.
+	tasks, err := sess.PersonalTasks()
 	if err != nil {
 		st.Err = err.Error()
 		return st
 	}
+	return growStateFromPersonalTasks(tasks)
+}
+
+func growStateFromPersonalTasks(tasks []huawei.GrowTask) growTaskState {
+	st := growTaskState{OK: true, Tasks: make(map[string]huawei.GrowTask, len(tasks))}
 	for _, t := range tasks {
 		st.Tasks[t.TaskTag] = t
 	}
-	st.OK = true
 	return st
 }
 
