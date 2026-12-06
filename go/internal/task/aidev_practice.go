@@ -148,7 +148,7 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 
 	// 直接访问案例详情页（使用已知的案例ID）
 	// 已知的实操类案例ID列表
-	practiceIDs := []string{"p_28c388ec", "p_a17463f6"}
+	practiceIDs := []string{"p_a17463f6", "p_2b7bdfd0"}
 	practiceID := practiceIDs[time.Now().Unix()%int64(len(practiceIDs))] // 简单轮换
 
 	caseURL := fmt.Sprintf("%s/skill-tree?practice=%s", aidevBase, practiceID)
