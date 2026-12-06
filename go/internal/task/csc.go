@@ -796,7 +796,7 @@ func completeSSO(sess *pureSession) {
 	}
 
 	// 从开发者中心页进入，带上它的 Referer
-	referer := "https://developer.huaweicloud.com/grow"
+	referer := config.LegacyGrowReferer
 	for i := 0; i < 4; i++ {
 		body, code, err := doGet(devdataIsLogin, referer)
 		if err != nil {

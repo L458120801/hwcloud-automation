@@ -88,7 +88,7 @@ class HuaweiCloudTaskAutomation:
         self.logger.log("登录", "访问华为云成长中心")
 
         try:
-            self.page.goto("https://developer.huaweicloud.com/grow/task", timeout=60000)
+            self.page.goto("https://grow.developer.huaweicloud.com/", timeout=60000)
             time.sleep(5)
 
             # 检查是否需要登录
@@ -195,7 +195,7 @@ class HuaweiCloudTaskAutomation:
 
                     # 7. 访问成长中心触发刷新
                     self.logger.log("任务1-步骤9", "访问成长中心触发状态刷新")
-                    self.page.goto("https://developer.huaweicloud.com/grow/task", timeout=60000)
+                    self.page.goto("https://grow.developer.huaweicloud.com/", timeout=60000)
                     time.sleep(10)
 
                     self.logger.log("任务1", "任务执行完成", status="success")
@@ -293,7 +293,7 @@ class HuaweiCloudTaskAutomation:
 
             # 4. 访问成长中心触发刷新
             self.logger.log("任务2-步骤7", "访问成长中心触发状态刷新")
-            self.page.goto("https://developer.huaweicloud.com/grow/task", timeout=60000)
+            self.page.goto("https://grow.developer.huaweicloud.com/", timeout=60000)
             time.sleep(15)
 
             # 滚动页面确保所有任务都加载
@@ -405,7 +405,7 @@ class HuaweiCloudTaskAutomation:
 
             # 访问成长中心
             time.sleep(10)
-            self.page.goto("https://developer.huaweicloud.com/grow/task", timeout=60000)
+            self.page.goto("https://grow.developer.huaweicloud.com/", timeout=60000)
             time.sleep(10)
 
         except Exception as e:
@@ -416,7 +416,7 @@ class HuaweiCloudTaskAutomation:
         self.logger.log("检查状态", "访问成长中心查看任务状态")
 
         try:
-            self.page.goto("https://developer.huaweicloud.com/grow/task", timeout=60000)
+            self.page.goto("https://grow.developer.huaweicloud.com/", timeout=60000)
             time.sleep(10)
 
             # 滚动页面加载所有任务

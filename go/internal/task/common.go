@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/playwright-community/playwright-go"
+
+	"hwcloud/internal/config"
 )
 
 // VisitGrowCenterToRefresh 访问华为云成长中心页面触发状态刷新
@@ -13,7 +15,7 @@ import (
 // 很多任务完成后，华为云不会立即更新状态，需要访问成长中心页面
 // 让前端的状态检查脚本执行，才能触发状态同步。
 func VisitGrowCenterToRefresh(page playwright.Page) error {
-	growCenterURL := "https://developer.huaweicloud.com/grow/task"
+	growCenterURL := config.GrowURL
 
 	fmt.Println("[refresh] 访问成长中心触发状态刷新")
 

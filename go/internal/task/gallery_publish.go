@@ -691,8 +691,8 @@ func findDevstationPage(ctx playwright.BrowserContext) playwright.Page {
 //
 // 每一步都校验落点，任一步失败就返回错误，由调用方决定是否回退。
 //
-// 2026-11-24 改到新版成长中心（grow.developer.huaweicloud.com）：
-// 旧站 developer.huaweicloud.com/grow 的任务中心已显示
+// 2026-11-24 改到新版成长中心：
+// 旧版任务中心已显示
 // 「当前平台任务已下线，请前往新平台参与」，卡片根本不存在，
 // 四个账号全部报「未找到入口（页面 1912 字）」。新站实测有该卡片
 // 和可点的「去完成」按钮（GrowNewPageProbe 实证）。
@@ -1031,7 +1031,7 @@ func GrowPageProbe() (map[string]any, error) {
 		_ = pages[i].Close()
 	}
 	page := pages[0]
-	if _, err := page.Goto("https://developer.huaweicloud.com/grow",
+	if _, err := page.Goto(huawei.GrowBase+"/",
 		playwright.PageGotoOptions{
 			WaitUntil: playwright.WaitUntilStateDomcontentloaded,
 			Timeout:   playwright.Float(90000),
@@ -1092,7 +1092,7 @@ func GrowPageProbe() (map[string]any, error) {
 
 // GrowNewPageProbe 只读诊断：打开**新版**成长中心，dump 任务卡片情况。
 //
-// 2026-11-24：旧站 developer.huaweicloud.com/grow 的任务中心已显示
+// 2026-11-24：旧版成长中心的任务入口已显示
 // 「当前平台任务已下线，请前往新平台参与」，navigateFromGrowthCenter
 // 在旧站找「在开发者作品展览馆中发布作品」卡片永远找不到。
 // 这个探针看新站 grow.developer.huaweicloud.com 的卡片长什么样，

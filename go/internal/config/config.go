@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	DevData         = "https://devdata.huaweicloud.com"
-	GrowURL         = "https://developer.huaweicloud.com/grow"
-	EduLabDetail    = "https://edu.huaweicloud.com/lab/experiment-detail_%d"
-	BlogEditorURL   = "https://bbs.huaweicloud.com/blogs/article"
-	GitCodeRepo     = "agent-best-practices/eduSwarm"
+	DevData           = "https://devdata.huaweicloud.com"
+	GrowURL           = "https://grow.developer.huaweicloud.com"
+	LegacyGrowReferer = "https://developer.huaweicloud.com/grow" // DevData compatibility Referer.
+	EduLabDetail      = "https://edu.huaweicloud.com/lab/experiment-detail_%d"
+	BlogEditorURL     = "https://bbs.huaweicloud.com/blogs/article"
+	GitCodeRepo       = "agent-best-practices/eduSwarm"
 	// GitCode 的组织路径。Star 任务从这个组织下所有仓库里挑一个没 star 过的，
 	// 所以只取组织名，不写死具体仓库。
 	GitCodeOrg = "agent-best-practices"

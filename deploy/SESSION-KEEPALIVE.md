@@ -35,12 +35,15 @@ TJ8HiSaWGtJ2ipmlvW7QCA.._-_1793300956_-_mcRRoxP8LAQrlOOSynKs
 `hwcloud keepalive` 会：
 
 1. 检查当前会话。有效就直接返回（带 `--min-remain` 时按剩余时间判断是否强制刷新）。
-2. 失效时先尝试**纯协议**重建：访问 `developer.huaweicloud.com/grow` 让 SSO 用
+2. 失效时先尝试**纯协议**重建：访问 `grow.developer.huaweicloud.com` 让 SSO 用
    refresh token 重新签发 `ECO_CN_ID`。
 3. 纯协议不行则回退到**浏览器 profile**：拉起持久化 Chrome，注入上次导出的
    cookie，打开成长中心，等页面自己完成 SSO 续期，再导出新 cookie。
 
 第 3 步在服务器上实测有效（约 12 秒完成），是当前可靠的兜底路径。
+
+任务中心入口和 SSO 回调使用新版域名。旧版 DevData API 的请求仍单独携带旧门户
+`Referer`，用于兼容该 API 的来源校验。
 
 ## 部署
 

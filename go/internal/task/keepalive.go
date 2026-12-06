@@ -162,7 +162,7 @@ func keepAliveByBrowser(res *KeepAliveResult, headless bool) (*KeepAliveResult, 
 
 	// 关键：先走 SSO 登录页（带 service 参数），而不是直接开业务页。
 	//
-	// 直接开 developer.huaweicloud.com/grow 时，即使 SSO 会话已失效，页面本身
+	// 直接开新版成长中心时，即使 SSO 会话已失效，页面本身
 	// 也可能返回 200（静态资源可访问），但页面内部调 devdata 接口会 404，
 	// 于是被误判成「profile 也救不回来」。带 service 参数的 auth 登录页会让
 	// SSO 主动做 OAuth 跳转：profile 里还有登录态就直接放行并下发新 cookie，
@@ -321,7 +321,7 @@ func remainingHours() float64 {
 // 值里内嵌过期时间戳 `..._-_<unix>_-_...`，有效期约 1 小时）。
 // 它一旦过期，devdata 的所有接口都返回 404（伪装成「路由不存在」）。
 //
-// 但 ECO_CN_ID 不需要人工介入就能重建：先访问 developer.huaweicloud.com/grow，
+// 但 ECO_CN_ID 不需要人工介入就能重建：先访问新版成长中心，
 // SSO 会用 HW_refts_*（refresh token，约半年）和 hwid_cas_sid（约 1 年）
 // 重新签发一个 ECO_CN_ID，有效期直接到当天 08:00。
 // 拿到之后再回到 devdata 调接口即可，全程不需要浏览器、不触发验证码。
@@ -396,7 +396,7 @@ func refreshByToken() error {
 	}
 	req2.Header.Set("User-Agent", ua)
 	req2.Header.Set("Accept", "application/json, text/plain, */*")
-	req2.Header.Set("Referer", config.GrowURL)
+	req2.Header.Set("Referer", config.LegacyGrowReferer)
 	resp2, err := client.Do(req2)
 	if err != nil {
 		return err

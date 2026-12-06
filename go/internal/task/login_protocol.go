@@ -34,7 +34,7 @@ const (
 	idpBase    = "https://id1.cloud.huawei.com"
 	unifiedPth = "/UnifiedIDMPortal/ajaxHandler"
 	// 华为云开发者中心的回调地址，登录成功后跳回这里
-	loginService = "https://developer.huaweicloud.com/grow"
+	loginService = config.GrowURL
 )
 
 // loginTokens 是 UnifiedIDMPortal 每次会话都要带的三元组。

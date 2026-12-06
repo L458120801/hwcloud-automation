@@ -55,7 +55,7 @@ CAP_PASS = os.environ.get("HWLOGIN_CAP_PASS", "")
 
 LOGIN_URL = (
     "https://auth.huaweicloud.com/authui/login.html"
-    "?service=https%3A%2F%2Fdeveloper.huaweicloud.com%2Fgrow&locale=zh-cn"
+    "?service=https%3A%2F%2Fgrow.developer.huaweicloud.com&locale=zh-cn"
 )
 
 # 选账号：手机号匹配到多个账号时，华为先让选账号再验证。
@@ -1479,7 +1479,7 @@ class Session:
         # 1. CAS 换票：authui 的 login 页带 service 参数，
         #    已登录状态下 CAS 会直接签 SSOTGC 并 302 到 service。
         cas_url = ("https://auth.huaweicloud.com/authui/login"
-                   "?service=https%3A%2F%2Fdeveloper.huaweicloud.com%2Fgrow")
+                   "?service=https%3A%2F%2Fgrow.developer.huaweicloud.com")
         try:
             await self.page.goto(cas_url, wait_until="domcontentloaded", timeout=60000)
             await self.page.wait_for_timeout(4000)
@@ -1489,7 +1489,7 @@ class Session:
 
         # 2. 访问 grow，让 SSO 种站点会话
         try:
-            await self.page.goto("https://developer.huaweicloud.com/grow",
+            await self.page.goto("https://grow.developer.huaweicloud.com/",
                                  wait_until="domcontentloaded", timeout=60000)
             await self.page.wait_for_timeout(4000)
             # 看页面是否还是「登录/注册」——那样说明没换成功
@@ -1518,7 +1518,7 @@ class Session:
 
         # 4. 回 grow 落定（SSOTGC 挂在 /authui/ 路径下）
         try:
-            await self.page.goto("https://developer.huaweicloud.com/grow",
+            await self.page.goto("https://grow.developer.huaweicloud.com/",
                                  wait_until="domcontentloaded", timeout=60000)
             await self.page.wait_for_timeout(3000)
         except Exception:

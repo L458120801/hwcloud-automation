@@ -271,7 +271,7 @@ func (s *Session) setCommonHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", s.UA)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-	req.Header.Set("Referer", config.GrowURL)
+	req.Header.Set("Referer", config.LegacyGrowReferer)
 	req.Header.Set("Origin", "https://developer.huaweicloud.com")
 }
 
