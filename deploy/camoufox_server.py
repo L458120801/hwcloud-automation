@@ -400,7 +400,8 @@ class Session:
 
         await self.page.goto(LOGIN_URL, wait_until="domcontentloaded",
                                  timeout=120000)
-        await self.page.wait_for_timeout(2000)
+        # 等待页面JS执行完成，确保输入框已渲染（从2秒增加到8秒）
+        await self.page.wait_for_timeout(8000)
 
         for sel in ['text=密码登录', 'a:has-text("密码登录")']:
             try:
@@ -410,8 +411,9 @@ class Session:
                 continue
         await self.page.wait_for_timeout(1200)
 
-        await self.page.fill('input[name="userAccount"]', self.phone, timeout=15000)
-        await self.page.fill('input.hwid-input-pwd', self.password, timeout=15000)
+        # 增加超时时间，应对网络慢导致的页面加载延迟（从15秒增加到45秒）
+        await self.page.fill('input[name="userAccount"]', self.phone, timeout=45000)
+        await self.page.fill('input.hwid-input-pwd', self.password, timeout=45000)
 
         await self._click_by_text("登录")
 
