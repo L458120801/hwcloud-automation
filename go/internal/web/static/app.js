@@ -383,7 +383,7 @@ function editRemark(id){
   // 用属性选择器 + 转义双引号，不用 CSS.escape（老浏览器没有这个 API）。
   // 账号 id 是手机号，不会含引号，但转义一下更稳。
   const safe = String(id).replace(/"/g, '\\"');
-  const card = document.querySelector('.acc[data-id="' + safe + '"]');
+  const card = document.querySelector('.account-card[data-id="' + safe + '"]');
   if(!card){
     showMsg('globalMsg', '找不到账号卡片，请刷新页面', false);
     return;
@@ -519,6 +519,7 @@ const DATA_CALL = {
   runAll,
   savePush, testPush, clearPushToken,
   loadLogRefresh: () => loadLog(currentLog),
+  clearLog,
   loadLogTab: (el) => {
     const name = el.dataset.log;
     if(name) loadLog(name, el);
@@ -1421,10 +1422,10 @@ function summarizeResult(r){
 function lockTaskButtons(id, locked){
   let acc = null;
   if(typeof CSS !== 'undefined' && CSS.escape){
-    acc = document.querySelector('.acc[data-id="' + CSS.escape(id) + '"]');
+    acc = document.querySelector('.account-card[data-id="' + CSS.escape(id) + '"]');
   }
   if(!acc){
-    acc = Array.from(document.querySelectorAll('.acc'))
+    acc = Array.from(document.querySelectorAll('.account-card'))
       .find(e => e.getAttribute('data-id') === id) || null;
   }
   if(!acc) return;
@@ -1850,13 +1851,13 @@ async function saveGitCode(){
     showMsg('gcMsg', '✓ GitCode 登录成功，正在绑定到华为云…', true);
     let bindOK = false, bindMsg = '', needUsername = false;
     try{
-      const r3 = await api('/api/accounts/run?id=' + encodeURIComponent(gcAccountId) + '&name=bindgitcode',
-                           {method: 'POST', timeoutMs: 120000});
-      if(r3 && !r3.error && r3.bound === true){
+      const r3 = await api('/api/accounts/run?id=' + encodeURIComponent(gcAccountId) + '&name=harmony-bind',
+                           {method: 'POST', timeoutMs: 180000});
+      if(r3 && !r3.error && (r3.ok === true || r3.git_bound === true || r3.already === true)){
         bindOK = true;
       }else{
-        bindMsg = (r3 && r3.error) || '绑定未生效';
-        needUsername = !!(r3 && r3.need_username);
+        bindMsg = (r3 && r3.error) || (r3 && r3.detail) || (r3 && r3.msg) || '绑定未生效';
+        needUsername = false;
       }
     }catch(be){
       bindMsg = be.message;
@@ -2228,11 +2229,19 @@ async function saveSchedule(){
 async function loadLabs(){
   const box = $('labBox');
   if(!box) return;
+
+  // 检查是否有账号
+  const accountId = firstAccountID();
+  if(!accountId){
+    box.innerHTML = '<div class="hint">请先添加账号后再查询可用实验</div>';
+    return;
+  }
+
   box.innerHTML = '<div class="hint">查询中…（要开一次浏览器取 token，约 15 秒）</div>';
   try{
     // 实验列表接口需要 auth-token，它只在浏览器 sessionStorage 里，
     // 所以后端会先开一次浏览器把 token 读出来，再走纯 HTTP 翻页。
-    const d = await api('/api/accounts/run?id=' + encodeURIComponent(firstAccountID()) +
+    const d = await api('/api/accounts/run?id=' + encodeURIComponent(accountId) +
                         '&name=labs', {method:'POST'});
     if(d.error){
       box.innerHTML = '<div class="hint err">' + esc(d.error) + '</div>';
@@ -2265,7 +2274,7 @@ async function loadLabs(){
 // firstAccountID 取列表里第一个账号的 id（实验列表接口与账号无关，
 // 只是需要一个有效会话去换 token）。
 function firstAccountID(){
-  const el = document.querySelector('.acc');
+  const el = document.querySelector('.account-card');
   return el ? el.dataset.id : '';
 }
 
@@ -2299,6 +2308,24 @@ async function refreshLog(){
     }
   }catch(e){
     $('logBox').textContent = e.message;
+  }
+}
+
+// clearLog 清空当前日志文件。
+async function clearLog(){
+  if(!confirm('确定要清空 ' + currentLog + ' 吗？\n此操作不可恢复。')){
+    return;
+  }
+  try{
+    const d = await api('/api/logs?name=' + encodeURIComponent(currentLog) + '&action=clear', {method: 'POST'});
+    if(d.error){
+      alert('清空失败: ' + d.error);
+      return;
+    }
+    // 清空成功后立即刷新显示
+    await refreshLog();
+  }catch(e){
+    alert('清空失败: ' + e.message);
   }
 }
 

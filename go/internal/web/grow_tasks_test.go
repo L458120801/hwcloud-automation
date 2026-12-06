@@ -43,11 +43,12 @@ func TestGrowCycleTagsCoverNewList(t *testing.T) {
 		daily[tag] = true
 	}
 	if !daily[huawei.TagDailyLogin] || !daily[huawei.TagDevSpace] ||
-		!daily[huawei.TagHMDailyCaseView] || !daily[huawei.TagHMStarCaseRepo] {
+		!daily[huawei.TagHMDailyCaseView] || !daily[huawei.TagHMStarCaseRepo] ||
+		!daily[huawei.TagAIDevDailyCaseView] {
 		t.Fatalf("daily tags incomplete: %+v", huawei.GrowTags["daily"])
 	}
-	if len(huawei.GrowTags["daily"]) != 4 {
-		t.Fatalf("daily should have exactly 4 tasks, got %d", len(huawei.GrowTags["daily"]))
+	if len(huawei.GrowTags["daily"]) != 5 {
+		t.Fatalf("daily should have exactly 5 tasks, got %d", len(huawei.GrowTags["daily"]))
 	}
 	for _, tag := range huawei.GrowTags["daily"] {
 		if tag == "blog_publish" || tag == "daily_blog" {
@@ -58,8 +59,12 @@ func TestGrowCycleTagsCoverNewList(t *testing.T) {
 	for _, tag := range huawei.GrowTags["weekly"] {
 		weekly[tag] = true
 	}
-	if !weekly[huawei.TagStarPracticeRepo] || !weekly[huawei.TagIssuePracticeRepo] || !weekly[huawei.TagHMWeeklyCase] {
+	if !weekly[huawei.TagStarPracticeRepo] || !weekly[huawei.TagIssuePracticeRepo] ||
+		!weekly[huawei.TagHMWeeklyCase] || !weekly[huawei.TagAIDevWeeklyIssue] {
 		t.Fatalf("weekly tags incomplete: %+v", huawei.GrowTags["weekly"])
+	}
+	if len(huawei.GrowTags["weekly"]) != 4 {
+		t.Fatalf("weekly should have exactly 4 tasks, got %d", len(huawei.GrowTags["weekly"]))
 	}
 }
 
@@ -72,6 +77,9 @@ func TestBatchMustDoHasNoBlog(t *testing.T) {
 	}
 	if len(batchMustDo["daily"]) != len(huawei.GrowTags["daily"]) {
 		t.Fatalf("batchMustDo daily %d != GrowTags daily %d", len(batchMustDo["daily"]), len(huawei.GrowTags["daily"]))
+	}
+	if len(batchMustDo["weekly"]) != len(huawei.GrowTags["weekly"]) {
+		t.Fatalf("batchMustDo weekly %d != GrowTags weekly %d", len(batchMustDo["weekly"]), len(huawei.GrowTags["weekly"]))
 	}
 }
 
