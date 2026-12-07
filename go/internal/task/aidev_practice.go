@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,8 +28,18 @@ import (
 
 const (
 	aidevBase = "https://aidevbp.developer.huaweicloud.com"
+	// 每日体验任务固定使用经手工验证的案例。
+	aidevDailyPracticeID  = "p_5ba0c857"
+	aidevCaseReadyText    = "Browser-码道内置浏览器精准调整web页面"
+	aidevStartRequestText = "正在请求打开本地码道"
+	aidevStartSentText    = "码道启动请求已发送"
+	aidevCaseLoadAttempts = 10
+	aidevCaseLoadTimeout  = 2 * time.Minute
+	aidevCaseDefaultDwell = 90
+	aidevStartTextTimeout = 60 * time.Second
+
 	// 任务的 task_key，需要从实际API中确认
-	aidevDailyCaseView = "aidev_daily_case_view"      // 推测的每日浏览案例任务key
+	aidevDailyCaseView = "aidev_daily_case_view"       // 推测的每日浏览案例任务key
 	aidevWeeklyIssue   = "aidev_weekly_issue_feedback" // 推测的每周提Issue任务key
 )
 
@@ -88,42 +99,153 @@ func (c *aidevClient) call(path, method string, body any) (int, []byte, error) {
 	return resp.StatusCode, raw, err
 }
 
+func aidevHasVisibleMatch(locator playwright.Locator) bool {
+	count, err := locator.Count()
+	if err != nil {
+		return false
+	}
+	for i := 0; i < count; i++ {
+		visible, err := locator.Nth(i).IsVisible()
+		if err == nil && visible {
+			return true
+		}
+	}
+	return false
+}
+
+// waitForAidevCasePage 最多完整重试十次打开固定案例，次数包含首次尝试。
+// 每次尝试最多等待两分钟完成导航及页面就绪；就绪后再稳定等待5秒。
+// 若出现可见的网络错误“重试”按钮，不点击它，而是重新导航并从步骤4起点开始。
+func waitForAidevCasePage(page playwright.Page, caseURL string) error {
+	var lastErr error
+	readyText := page.GetByText(aidevCaseReadyText, playwright.PageGetByTextOptions{})
+	retryButton := page.Locator(`button:has-text("重试"), [role="button"]:has-text("重试"), a:has-text("重试")`)
+	pollInterval := 500 * time.Millisecond
+
+	for attempt := 1; attempt <= aidevCaseLoadAttempts; attempt++ {
+		var attemptErr error
+		deadline := time.Now().Add(aidevCaseLoadTimeout)
+		fmt.Printf("[aidev-case] 打开案例页（第%d/%d次，单次超时%d秒）...\n",
+			attempt, aidevCaseLoadAttempts, int(aidevCaseLoadTimeout.Seconds()))
+
+		_, err := page.Goto(caseURL, playwright.PageGotoOptions{
+			WaitUntil: playwright.WaitUntilStateDomcontentloaded,
+			Timeout:   playwright.Float(float64(aidevCaseLoadTimeout.Milliseconds())),
+		})
+		if err != nil {
+			if aidevHasVisibleMatch(retryButton) {
+				attemptErr = fmt.Errorf("导航后出现可见的“重试”按钮；未点击，重新开始步骤4")
+			} else {
+				attemptErr = fmt.Errorf("导航到案例页失败: %w", err)
+			}
+			lastErr = attemptErr
+			fmt.Printf("[aidev-case] 第%d/%d次失败: %v\n", attempt, aidevCaseLoadAttempts, attemptErr)
+			continue
+		}
+
+		for time.Now().Before(deadline) {
+			// 页面就绪优先：若两种标志同时存在，按成功加载处理。
+			if aidevHasVisibleMatch(readyText) {
+				fmt.Printf("[aidev-case] 页面就绪标志已匹配：%s\n", aidevCaseReadyText)
+				page.WaitForTimeout(5000)
+				return nil
+			}
+			if aidevHasVisibleMatch(retryButton) {
+				attemptErr = fmt.Errorf("页面出现可见的“重试”按钮；未点击，重新开始步骤4")
+				break
+			}
+
+			remaining := time.Until(deadline)
+			waitFor := pollInterval
+			if remaining < waitFor {
+				waitFor = remaining
+			}
+			if waitFor > 0 {
+				page.WaitForTimeout(float64(waitFor.Milliseconds()))
+			}
+		}
+
+		if attemptErr == nil {
+			attemptErr = fmt.Errorf("等待页面就绪标志超过单次%d秒超时", int(aidevCaseLoadTimeout.Seconds()))
+		}
+		lastErr = attemptErr
+		fmt.Printf("[aidev-case] 第%d/%d次失败: %v\n", attempt, aidevCaseLoadAttempts, attemptErr)
+	}
+
+	return fmt.Errorf("案例页加载超时：%d次完整尝试均未匹配到就绪标志 %q: %w",
+		aidevCaseLoadAttempts, aidevCaseReadyText, lastErr)
+}
+
+// simulateAidevCaseBrowsing 模拟指定时长的案例浏览。
+// 最后5秒前滚回“开始实践”按钮；之后只移动鼠标，避免再次把按钮滚出视野。
+func simulateAidevCaseBrowsing(page playwright.Page, startButton playwright.Locator, durationSeconds int) {
+	if durationSeconds <= 0 {
+		return
+	}
+
+	duration := time.Duration(durationSeconds) * time.Second
+	startedAt := time.Now()
+	restoreDelay := duration - 5*time.Second
+	if restoreDelay < 0 {
+		restoreDelay = 0
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	restoreTimer := time.NewTimer(restoreDelay)
+	deadline := time.NewTimer(duration)
+	defer ticker.Stop()
+	defer restoreTimer.Stop()
+	defer deadline.Stop()
+
+	buttonRestored := false
+	actions := 0
+	fmt.Printf("[aidev-case] 模拟浏览%d秒，每2秒进行一次页面操作\n", durationSeconds)
+
+	for {
+		select {
+		case <-restoreTimer.C:
+			if err := startButton.ScrollIntoViewIfNeeded(playwright.LocatorScrollIntoViewIfNeededOptions{
+				Timeout: playwright.Float(1000),
+			}); err != nil {
+				fmt.Printf("[aidev-case] 警告：未能提前滚回“开始实践”按钮位置: %v\n", err)
+			} else {
+				fmt.Println("[aidev-case] 已滚回“开始实践”按钮位置")
+			}
+			buttonRestored = true
+
+		case <-ticker.C:
+			if !buttonRestored {
+				scrollAmount := 200 + rand.Intn(300)
+				if _, err := page.Evaluate(fmt.Sprintf(`() => window.scrollBy({top: %d, behavior: 'smooth'})`, scrollAmount)); err != nil {
+					fmt.Printf("[aidev-case] 警告：随机滚动失败: %v\n", err)
+				}
+			}
+
+			x := float64(100 + rand.Intn(800))
+			y := float64(100 + rand.Intn(600))
+			if err := page.Mouse().Move(x, y); err != nil {
+				fmt.Printf("[aidev-case] 警告：鼠标移动失败: %v\n", err)
+			}
+			actions++
+			if actions%5 == 0 {
+				fmt.Printf("[aidev-case] 浏览进度：%d/%d秒\n", int(time.Since(startedAt).Seconds()), durationSeconds)
+			}
+
+		case <-deadline.C:
+			fmt.Println("[aidev-case] 浏览停留结束")
+			return
+		}
+	}
+}
+
 // RunAidevCaseView 完成「体验AI云原生实践案例」（每日 +30 积分）。
 //
-// 类似鸿蒙浏览案例，需要打开案例详情页并保持一定时间。
-// 由于不清楚具体要求，这里实现一个通用的浏览器访问逻辑。
+// 打开已验证的案例页，先浏览，再发起码道启动请求并检查页面回执。
 func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[string]any, error) {
-	c, err := newAidevClient(sess)
-	if err != nil {
+	if _, err := newAidevClient(sess); err != nil {
 		return nil, err
 	}
 	if maxSeconds <= 0 {
-		maxSeconds = 60
-	}
-
-	// 先查任务状态，已完成就跳过
-	// 注意：这里使用的API路径和task_key都是推测的，可能需要根据实际情况调整
-	if st, raw, err := c.call("/api/growth/tasks", http.MethodGet, nil); err == nil && st == http.StatusOK {
-		var resp struct {
-			Tasks []struct {
-				TaskKey     string `json:"task_key"`
-				TodayStatus string `json:"today_status"`
-			} `json:"tasks"`
-		}
-		if json.Unmarshal(raw, &resp) == nil {
-			for _, t := range resp.Tasks {
-				if strings.Contains(t.TaskKey, "case") || strings.Contains(t.TaskKey, "practice") {
-					if t.TodayStatus == "done" || t.TodayStatus == "awarding" {
-						return map[string]any{
-							"task_key": t.TaskKey,
-							"already":  true,
-							"status":   t.TodayStatus,
-							"msg":      "今日已完成",
-						}, nil
-					}
-				}
-			}
-		}
+		maxSeconds = aidevCaseDefaultDwell
 	}
 
 	if err := browser.EnsureDriver(); err != nil {
@@ -146,38 +268,34 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 		return nil, err
 	}
 
-	// 直接访问案例详情页（使用已知的案例ID）
-	// 已知的实操类案例ID列表
-	practiceIDs := []string{"p_a17463f6", "p_2b7bdfd0"}
-	practiceID := practiceIDs[time.Now().Unix()%int64(len(practiceIDs))] // 简单轮换
-
+	practiceID := aidevDailyPracticeID
 	caseURL := fmt.Sprintf("%s/skill-tree?practice=%s", aidevBase, practiceID)
 	fmt.Printf("[aidev-case] 访问案例详情页: %s\n", caseURL)
-
-	if _, err := page.Goto(caseURL, playwright.PageGotoOptions{
-		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(60000),
-	}); err != nil {
-		return nil, fmt.Errorf("打开案例详情页失败: %w", err)
+	if err := waitForAidevCasePage(page, caseURL); err != nil {
+		return nil, err
 	}
-	page.WaitForTimeout(5000) // 等待页面渲染
 
 	currentURL := page.URL()
 	fmt.Printf("[aidev-case] 当前页面: %s\n", currentURL)
 
-	// 提取案例标题
+	// 顺序：步骤7先浏览，然后执行步骤5和步骤6。
+	startButton := page.Locator("button:has-text('开始实践'), a:has-text('开始实践'), [role='button']:has-text('开始实践')").First()
+	_ = page.BringToFront()
+	dwell := aidevCaseDefaultDwell
+	if maxSeconds < dwell {
+		dwell = maxSeconds
+	}
+
+	// 步骤7：先浏览；第55秒滚回按钮，随后5秒不再向下滚动。
+	simulateAidevCaseBrowsing(page, startButton, dwell)
+
+	// 步骤5：读取标题，点击“开始实践”，只等待指定的本地码道请求提示。
 	caseTitle := ""
 	titleRes, _ := page.Evaluate(`() => {
-		// 尝试从多个可能的位置获取标题
-		const selectors = [
-			'h1', 'h2', '.title', '.case-title',
-			'.practice-title', '[class*="title"]'
-		];
+		const selectors = ['h1', 'h2', '.title', '.case-title', '.practice-title', '[class*="title"]'];
 		for (const sel of selectors) {
 			const el = document.querySelector(sel);
-			if (el && el.innerText && el.innerText.trim().length > 0) {
-				return el.innerText.trim();
-			}
+			if (el && el.innerText && el.innerText.trim().length > 0) return el.innerText.trim();
 		}
 		return document.title || '';
 	}`)
@@ -188,73 +306,64 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 		}
 	}
 	fmt.Printf("[aidev-case] 案例标题: %s\n", caseTitle)
+	fmt.Println("[aidev-case] 查找并点击【开始实践】按钮...")
+	if err := startButton.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err != nil {
+		return nil, fmt.Errorf("点击【开始实践】按钮失败: %w", err)
+	}
+	fmt.Println("[aidev-case] 已点击【开始实践】按钮，等待本地码道请求提示")
+	if err := page.GetByText(aidevStartRequestText, playwright.PageGetByTextOptions{}).First().WaitFor(
+		playwright.LocatorWaitForOptions{
+			State:   playwright.WaitForSelectorStateVisible,
+			Timeout: playwright.Float(float64(aidevStartTextTimeout.Milliseconds())),
+		},
+	); err != nil {
+		return nil, fmt.Errorf("点击【开始实践】后未找到提示 %q: %w", aidevStartRequestText, err)
+	}
+	fmt.Printf("[aidev-case] 已匹配提示：%s\n", aidevStartRequestText)
 
-	// 查找并点击【开始实践】按钮
-	fmt.Println("[aidev-case] 查找【开始实践】按钮...")
-	startClicked := false
-	startBtn, _ := page.Evaluate(`() => {
-		for (const btn of document.querySelectorAll('button, a, [role="button"], div[onclick]')) {
-			const text = (btn.innerText || btn.textContent || '').trim();
-			if (/开始实践|开始|start practice|立即体验/i.test(text)) {
-				const rect = btn.getBoundingClientRect();
-				if (rect.width > 10 && rect.height > 10) {
-					btn.scrollIntoView({block: 'center', behavior: 'smooth'});
-					return {found: true, text: text, visible: rect.width > 0 && rect.height > 0};
-				}
-			}
-		}
-		return {found: false};
-	}`)
-
-	if m, ok := startBtn.(map[string]any); ok {
-		if found, _ := m["found"].(bool); found {
-			fmt.Printf("[aidev-case] 找到【开始实践】按钮: %v\n", m["text"])
-			page.WaitForTimeout(1000)
-
-			// 使用Playwright的Click方法点击按钮
-			btnLoc := page.Locator("button:has-text('开始实践'), a:has-text('开始实践'), [role='button']:has-text('开始实践')")
-			if err := btnLoc.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)}); err == nil {
-				fmt.Println("[aidev-case] ✓ 已点击【开始实践】按钮")
-				startClicked = true
-				page.WaitForTimeout(8000) // 等待实践界面加载
-
-				// 检查是否进入实践界面
-				practiceStarted, _ := page.Evaluate(`() => {
-					const bodyText = document.body.innerText || '';
-					// 检查是否出现实践内容的关键词
-					return bodyText.includes('实践步骤') ||
-					       bodyText.includes('核心目标') ||
-					       bodyText.includes('实操') ||
-					       bodyText.includes('Success Criteria');
-				}`)
-				if started, _ := practiceStarted.(bool); started {
-					fmt.Println("[aidev-case] ✓ 已进入实践界面")
-				} else {
-					fmt.Println("[aidev-case] 警告：点击后未检测到实践内容，但继续执行")
-				}
+	// 步骤6：保持原页面和 DOM 不变，调用页面自身的 hidden 生命周期监听。
+	// 实践中心在 visibilitychange 且 visibilityState 为 hidden 时上报 pageLeave。
+	// 这里仅在派发事件期间临时覆盖 visibilityState，随后立即恢复，不导航、不切标签。
+	launchAcknowledged := false
+	page.WaitForTimeout(1000)
+	lifecycleResult, lifecycleErr := page.Evaluate(`() => {
+		const original = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+		try {
+			Object.defineProperty(document, 'visibilityState', {
+				configurable: true,
+				get: () => 'hidden'
+			});
+			document.dispatchEvent(new Event('visibilitychange'));
+			return true;
+		} finally {
+			if (original) {
+				Object.defineProperty(document, 'visibilityState', original);
 			} else {
-				fmt.Printf("[aidev-case] 点击按钮失败: %v\n", err)
+				delete document.visibilityState;
 			}
+		}
+	}`)
+	if lifecycleErr != nil {
+		fmt.Printf("[aidev-case] 警告：触发页面离开上报事件失败，继续任务: %v\n", lifecycleErr)
+	} else {
+		if sent, _ := lifecycleResult.(bool); sent {
+			fmt.Println("[aidev-case] 已在当前页面触发 hidden 生命周期上报，等待5秒")
 		} else {
-			fmt.Println("[aidev-case] 未找到【开始实践】按钮")
+			fmt.Println("[aidev-case] 页面离开事件未确认触发，继续等待5秒")
+		}
+		page.WaitForTimeout(5000)
+		if err := page.GetByText(aidevStartSentText, playwright.PageGetByTextOptions{}).First().WaitFor(
+			playwright.LocatorWaitForOptions{
+				State:   playwright.WaitForSelectorStateVisible,
+				Timeout: playwright.Float(5000),
+			},
+		); err != nil {
+			fmt.Printf("[aidev-case] 警告：未找到启动回执 %q，继续任务: %v\n", aidevStartSentText, err)
+		} else {
+			launchAcknowledged = true
+			fmt.Printf("[aidev-case] 已匹配启动回执：%s\n", aidevStartSentText)
 		}
 	}
-
-	if !startClicked {
-		fmt.Println("[aidev-case] 警告：未能点击【开始实践】按钮，但继续浏览页面")
-	}
-
-	// 在实践页面停留并模拟真实浏览行为
-	_ = page.BringToFront()
-	dwell := 90 // 停留90秒（满足"超过30秒"要求）
-	if maxSeconds < dwell {
-		dwell = maxSeconds
-	}
-
-	fmt.Printf("[aidev-case] 在实践页面停留 %d 秒，模拟真实浏览\n", dwell)
-
-	// 使用通用的浏览行为模拟函数
-	SimulateHumanBrowsing(page, dwell)
 
 	// 访问成长中心触发状态刷新
 	fmt.Println("[aidev-case] 访问成长中心触发状态刷新")
@@ -263,12 +372,13 @@ func RunAidevCaseView(sess *huawei.Session, headless bool, maxSeconds int) (map[
 	}
 
 	return map[string]any{
-		"task_key":    aidevDailyCaseView,
-		"done":        true,
-		"practice_id": practiceID,
-		"case_title":  caseTitle,
-		"case_url":    currentURL,
-		"msg":         "已完成AI云原生案例体验（详情页浏览90秒+状态刷新）",
+		"task_key":            aidevDailyCaseView,
+		"done":                true,
+		"practice_id":         practiceID,
+		"case_title":          caseTitle,
+		"case_url":            currentURL,
+		"launch_acknowledged": launchAcknowledged,
+		"msg":                 fmt.Sprintf("案例页加载成功，浏览%d秒，已发起本地码道请求", dwell),
 	}, nil
 }
 
@@ -388,23 +498,21 @@ func RunAidevIssue(sess *huawei.Session, headless bool) (map[string]any, error) 
 
 期待平台越来越好！`
 
-
-
 	// 先选择 Issue 类型（如果需要）
 	// 填写标题（使用页面上看到的实际 placeholder）
 	// 超简单方法：等待后直接用 Type 方法输入
 	page.WaitForTimeout(5000)
-	
+
 	// 点击标题输入区域（触发焦点）
 	page.Click("input[type=\"text\"]", playwright.PageClickOptions{Timeout: playwright.Float(5000)})
 	page.WaitForTimeout(500)
-	
+
 	// 使用 Type 方法逐字符输入（模拟真人打字）
 	page.Type("input[type=\"text\"]", issueTitle, playwright.PageTypeOptions{
 		Delay: playwright.Float(50), // 每个字符间隔50ms
 	})
 	page.WaitForTimeout(1000)
-	
+
 	fmt.Println("[aidev-issue] 标题已输入（Type方法）")
 	// 填写内容（使用 Type 方法，和标题一样）
 	page.Click("[contenteditable=\"true\"]", playwright.PageClickOptions{Timeout: playwright.Float(5000)})
