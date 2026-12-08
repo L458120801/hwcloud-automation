@@ -471,6 +471,27 @@ body {
 
 .account-actions {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.account-task-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.account-task-actions .btn {
+  padding-right: 3px;
+  padding-left: 3px;
+  min-height: 34px;
+  font-size: var(--font-size-xs);
+  line-height: 1.2;
+  white-space: normal;
+}
+
+.account-secondary-actions {
+  display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
 }

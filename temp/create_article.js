@@ -1601,21 +1601,21 @@ const doc = new Document({
             }),
 
             new Paragraph({
-                text: "集成PushPlus服务，支持：",
+                text: "集成 SMTP 邮件通知，支持：",
             }),
 
             new Paragraph({
-                text: "• 任务完成后推送积分明细到微信",
+                text: "• 任务完成、失败或等待状态同步后发送结果通知",
                 bullet: { level: 0 },
             }),
 
             new Paragraph({
-                text: "• 任务失败时推送错误信息",
+                text: "• QQ、163、Gmail 邮箱一键填写 SMTP 参数",
                 bullet: { level: 0 },
             }),
 
             new Paragraph({
-                text: "• Token本地存储，安全可靠",
+                text: "• 邮箱授权码仅保存于服务器本地配置文件",
                 bullet: { level: 0 },
             }),
 

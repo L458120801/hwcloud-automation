@@ -17,10 +17,10 @@ import (
 // 需求（2026-11-23）：面板上的积分显示**缓存值**，不要每次轮询都去
 // 远程接口现查 —— 现查要走 cookie 调远程接口，会话稍有不稳就会触发
 // 一整条重登链路，列表页也跟着变慢。积分本身变化很慢（只有做任务才变），
-// 所以缓存的更新时机是「做完任务 / 用户显式操作」：
+// 所以缓存只在明确的操作时更新：
 //
-//   - 做完任务：handleRunTask 同步任务后、finishJob 异步任务后、
-//     RunBatchForCLI 每个账号后、签到结果自带总分
+//   - 面板异步任务开始前取积分基线，结束后每分钟复核时刷新
+//   - RunBatchForCLI 每个账号执行后、同步签到结果自带总分
 //   - 显式操作：点「积分」按钮（name=beans）、点「检查」按钮
 //   - 推送路径：beansForNotify 现查成功后顺带落盘
 //
@@ -179,37 +179,4 @@ func refreshAccountBeans(id string) (int, bool) {
 	}
 	storePointsEntry(id, n)
 	return n, true
-}
-
-// refreshBeansAfterJob 异步任务结束后刷新积分缓存。
-//
-// 单账号任务只刷该账号；「全部账号」批量任务按结果里的账号清单逐个刷。
-// 放在 goroutine 里调用（见 finishJob），不阻塞 job 收尾和 /api/jobs 轮询。
-func (s *Server) refreshBeansAfterJob(n *jobNotify) {
-	if n == nil {
-		return
-	}
-	if n.Account != batchAllID {
-		refreshAccountBeans(n.Account)
-		return
-	}
-	ids := map[string]bool{}
-	if raw, err := json.Marshal(n.Result["accounts"]); err == nil {
-		var accounts []struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(raw, &accounts) == nil {
-			for _, a := range accounts {
-				ids[a.ID] = true
-			}
-		}
-	}
-	if len(ids) == 0 {
-		for _, a := range s.store.List() {
-			ids[a.ID] = true
-		}
-	}
-	for id := range ids {
-		refreshAccountBeans(id)
-	}
 }

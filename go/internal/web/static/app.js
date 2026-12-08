@@ -193,7 +193,7 @@ function showMain(){
   }
   loadAccounts();
   loadTimers();
-  loadPushConfig();
+  loadEmailConfig();
   loadLog(currentLog);
 }
 
@@ -716,14 +716,19 @@ function renderAccount(a){
     '</div>' +
 
     '<div class="account-actions">' +
-      act('run', 'daily', '📅 一键日常', 'primary') +
-      act('run', 'weekly', '📅 一键周常', 'primary') +
-      act('run', 'gallery-publish', '🎨 月度任务', 'success') +
+      '<div class="account-task-actions">' +
+        act('run', 'daily', 'Run 每日', 'primary') +
+        act('run', 'weekly', 'Run 每周', 'primary') +
+        act('run', 'gallery-publish', 'Run 每月', 'success') +
+        act('run', 'grape', 'Run 一次性', 'success') +
+      '</div>' +
+      '<div class="account-secondary-actions">' +
       act('gitcode', a.id, '🔗 GitCode', 'secondary') +
       act('manual', '', '🔑 手动登录', 'secondary') +
       act('beans', '', '💰 积分', 'secondary') +
       act('check', '', '✓ 检查', 'secondary') +
       act('remove', '', '🗑️ 删除', 'danger') +
+      '</div>' +
     '</div>' +
     renderAccountGrowTaskPanel(a.id) +
   '</div>';
@@ -744,7 +749,7 @@ const DATA_CALL = {
   probeBindState,
   loadLabs,
   runAll,
-  savePush, testPush, clearPushToken,
+  loadEmailConfig, saveEmail, testEmail, clearEmailPassword, applyEmailPreset,
   loadLogRefresh: () => loadLog(currentLog),
   clearLog,
   loadLogTab: (el) => {
@@ -1518,30 +1523,33 @@ async function doTrust(){
 // ===== 任务 =====
 // 任务名 → 中文标签。放这里而不是函数后面，避免 const 的 TDZ 问题。
 const TASK_LABELS = {
-  daily: '一键日常', weekly: '一键周常',
+  daily: 'Run 每日', weekly: 'Run 每周',
   sign: '每日签到', devspace: '体验 AI DevSpace',
   lab: '云实验', blog: '发文章',
   issue: '每周给Agent开发实践中心代码仓提 Issue',
   star: '每周Star一个Agent开发实践中心代码仓', eventjoin: '活动报名',
-  grape: 'Star开源项目Grape代码仓', ict: 'ICT创新赛状态查询（旧手动入口）',
-  keepalive: '保活', 'gallery-publish': '在开发者作品展览馆中发布作品',
+  grape: 'Run 一次性', ict: 'ICT创新赛状态查询（旧手动入口）',
+  keepalive: '保活', 'gallery-publish': 'Run 每月',
+};
+
+const BATCH_TASK_LABELS = {
+  daily: '批量日常', weekly: '批量周常',
+  'gallery-publish': '批量任务', grape: '批量一次性',
 };
 
 // runningTasks 记录正在执行的任务，防止连点。
 //
-// 后端 startJob 对 daily/weekly 有并发保护，但其他任务（Star、活动报名、
-// 提Issue）没有 —— 连点会真的起两次浏览器，互相踢登录态。
-// 这里在前端按「账号+任务」加锁，按钮变灰并显示进度。
+// 同步单步任务没有后台 job；这里按「账号+任务」加锁，按钮变灰并显示进度。
 const runningTasks = new Set();
 
-// runAll 触发「全部账号」批量任务（面板账号卡片右上角的四个按钮）。
+// runAll 触发「全部账号」批量任务（账号列表上方的批量操作按钮）。
 //
 // 后端用一个虚拟账号 id=all 遍历所有账号串行执行，前端只轮询一个 job。
 // 批量的串行、防风控间隔、单账号 panic 隔离都在后端做，前端不参与调度。
 async function runAll(el){
   const name = el && el.dataset ? el.dataset.arg : '';
   if(!name) return;
-  const label = TASK_LABELS[name] || name;
+  const label = BATCH_TASK_LABELS[name] || TASK_LABELS[name] || name;
   const key = 'all:' + name;
   if(runningTasks.has(key)){
     showMsg('globalMsg', '全部账号 · ' + label + ' 正在执行中，请等待完成…', false);
@@ -1563,9 +1571,9 @@ async function runAll(el){
       return;
     }
     if(r.async && r.job){
-      showMsg('globalMsg', r.msg || ('全部账号 · ' + label + ' 已在后台执行'), true);
+      showMsg('globalMsg', '全部账号 · ' + label + ' 已在后台执行', true);
       switchLog('service.log');
-      pollJob(r.job.id, r.job.label);
+      pollJob(r.job.id, '全部账号 · ' + label);
       return;
     }
     showMsg('globalMsg', '全部账号 · ' + label + ' 已提交', true);
@@ -1576,6 +1584,11 @@ async function runAll(el){
     runningTasks.delete(key);
     el.disabled = false;
   }
+}
+
+function stepStatusMark(step){
+  if(step && step.pending) return '⏳ ';
+  return step && step.ok ? '✓ ' : '✗ ';
 }
 
 async function runTask(id, name){
@@ -1601,20 +1614,20 @@ async function runTask(id, name){
     const r = await api('/api/accounts/run?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name), {method: 'POST'});
     if(r.error) return showMsg('globalMsg', label + ' 失败: ' + r.error, false);
 
-    // 长任务（日常/周常）是异步的：立即返回 job，后台跑。
+    // 长任务和 Grape 一次性任务走异步：立即返回 job，后台跑。
     // 这里轮询 /api/jobs 直到结束，期间把步骤打到日志区，
     // 避免用户以为「点了没反应」。
     if(r.async && r.job){
-      showMsg('globalMsg', r.job.label + ' 已在后台执行，进度见日志区…', true);
+      showMsg('globalMsg', label + ' 已在后台执行，进度见日志区…', true);
       switchLog('service.log');
-      pollJob(r.job.id, r.job.label);
+      pollJob(r.job.id, label);
       return;
     }
 
     // 一键任务返回 {ok,label,msg,steps}，逐条展示每一步的结果
     if(r.steps && r.steps.length){
-      const lines = r.steps.map(st => (st.ok ? '✓ ' : '✗ ') + st.name + '：' + (st.msg || ''));
-      showMsg('globalMsg', lines.join('　'), r.ok);
+      const lines = r.steps.map(st => stepStatusMark(st) + st.name + '：' + (st.msg || ''));
+      showMsg('globalMsg', lines.join('　'), !!r.ok || !!r.pending);
       return loadAccounts();
     }
 
@@ -1714,12 +1727,19 @@ function pollJob(jobId, label){
         return;
       }
 
+      if(j.pending || (j.result && j.result.pending)){
+        const pendingStep = j.step || (j.result && j.result.pending_msg) || '等待成长中心状态复核';
+        showMsg('globalMsg', label + ' 自动化步骤已结束，等待成长中心同步复核…（' + pendingStep + '）',
+          true, {sticky: true});
+        return;
+      }
+
       stop();
       if(j.error){
         showMsg('globalMsg', label + ' 失败: ' + j.error, false);
       }else if(j.result && j.result.steps){
         const steps = j.result.steps;
-        const lines = steps.map(st => (st.ok ? '✓ ' : '✗ ') + st.name + '：' + (st.msg || ''));
+        const lines = steps.map(st => stepStatusMark(st) + st.name + '：' + (st.msg || ''));
         showMsg('globalMsg', label + ' ' + j.result.msg + '　' + lines.join('　'), j.result.ok);
       }else if(j.result && j.result.accounts){
         // 批量任务：每个账号一行结果。
@@ -1739,19 +1759,19 @@ function pollJob(jobId, label){
   pollTimers.set(jobId, timer);
 }
 
-// resumeRunningJobs 页面加载时把还在跑的后台任务重新接上进度显示。
+// resumeRunningJobs 页面加载时重新接上执行中或等待延迟复核的后台任务。
 //
 // 原来刷新页面后，正在跑的任务就彻底看不见了 —— /api/jobs 本来就支持
-// 返回全部运行中的任务，只是前端从来没调用。
+// 返回运行中和待复核的任务状态。
 async function resumeRunningJobs(){
   try{
     const d = await api('/api/jobs');
-    const running = (d.jobs || []).filter(j => j.running);
+    const running = (d.jobs || []).filter(j => j.running || j.pending);
     if(!running.length) return;
     for(const j of running){
       if(!pollTimers.has(j.id)) pollJob(j.id, j.label || j.name);
     }
-    showMsg('globalMsg', '有 ' + running.length + ' 个后台任务正在执行，已接上进度显示', true);
+    showMsg('globalMsg', '有 ' + running.length + ' 个后台任务正在执行或等待复核，已接上状态显示', true);
   }catch(e){ /* 拿不到就算了，不打扰用户 */ }
 }
 
@@ -2129,92 +2149,167 @@ async function saveGitCode(){
 }
 
 // ===== 定时任务 / 日志 =====
-// ===== PushPlus 通知配置 =====
-//
-// token 由用户在面板里自己填，存在服务器 state/pushplus.json。
-// 读取时后端只回掩码（abcd****wxyz），输入框留空表示"不修改"——
-// 所以保存时 token 传空是安全的，不会把已存的清掉；
-// 要清空必须点「清除 Token」（warn 后发 clear_token=true）。
+// ===== 邮件通知配置 =====
 
-async function loadPushConfig(){
+const EMAIL_SAVED_PASSWORD_MASK = '********';
+let emailPasswordSaved = false;
+let emailPasswordMasked = false;
+
+$('emailPassword').addEventListener('focus', () => {
+  if(!emailPasswordMasked) return;
+  $('emailPassword').value = '';
+  $('emailPassword').type = 'password';
+  emailPasswordMasked = false;
+});
+$('emailPassword').addEventListener('blur', () => {
+  if(!emailPasswordSaved || $('emailPassword').value) return;
+  $('emailPassword').value = EMAIL_SAVED_PASSWORD_MASK;
+  $('emailPassword').type = 'text';
+  emailPasswordMasked = true;
+});
+
+function parseEmailSMTPServer(value){
+  const match = String(value || '').trim().match(/^(?:\[([0-9a-fA-F:.]+)\]|([^:\s/\\]+)):(\d{1,5})$/);
+  if(!match) return null;
+  const port = Number(match[3]);
+  if(port < 1 || port > 65535) return null;
+  return {host: match[1] || match[2], port};
+}
+
+function formatEmailSMTPServer(host, port){
+  host = String(host || '').trim();
+  if(!host || !port) return host;
+  if(host.includes(':') && !host.startsWith('[')) host = '[' + host + ']';
+  return host + ':' + port;
+}
+
+async function loadEmailConfig(){
   try{
-    const d = await api('/api/pushplus');
-    if(d.error){ setPushState('读取失败: ' + d.error, false); return; }
-    $('pushEnabled').checked = !!d.enabled;
-    $('pushEvDone').checked = !!(d.events && d.events.task_done);
-    $('pushEvFail').checked = !!(d.events && d.events.task_fail);
-    const tk = $('pushToken');
-    if(d.has_token){
-      tk.value = '';
-      tk.placeholder = '已配置（' + (d.token_masked || '****') + '）留空表示不修改';
-      setPushState('已配置', true);
+    const d = await api('/api/email');
+    if(d.error){ setEmailState('读取失败: ' + d.error, false); return; }
+    $('emailEnabled').checked = !!d.enabled;
+    $('emailProvider').value = d.provider || '';
+    $('emailFrom').value = d.from || '';
+    $('emailTo').value = d.to || '';
+    $('emailSmtpServer').value = formatEmailSMTPServer(d.smtp_host, d.smtp_port);
+    $('emailSecurity').value = d.security || 'smtps';
+    $('emailUsername').value = d.username || '';
+    emailPasswordSaved = !!d.has_password;
+    emailPasswordMasked = emailPasswordSaved;
+    $('emailPassword').type = emailPasswordMasked ? 'text' : 'password';
+    $('emailPassword').value = emailPasswordMasked ? EMAIL_SAVED_PASSWORD_MASK : '';
+    $('emailEvDone').checked = !!(d.events && d.events.task_done);
+    $('emailEvFail').checked = !!(d.events && d.events.task_fail);
+    $('emailEvPending').checked = !!(d.events && d.events.task_pending);
+    $('emailEvLogin').checked = !!(d.events && d.events.login_expired);
+    $('emailPasswordHint').textContent = d.has_password
+      ? '已保存授权码以 ******** 掩码显示；聚焦后可输入新值，不修改则保持不变。'
+      : 'QQ/163 请填写邮箱授权码；Gmail 请使用符合账号条件的应用专用密码。';
+    if(d.from && d.smtp_host && d.has_password){
+      setEmailState('已配置 · ' + (d.provider || '自定义 SMTP'), true);
     }else{
-      tk.value = '';
-      tk.placeholder = '粘贴 PushPlus token';
-      setPushState('未配置', false);
+      setEmailState('尚未完整配置 SMTP 邮件', false);
     }
   }catch(e){
-    setPushState('读取失败: ' + e.message, false);
+    setEmailState('读取失败: ' + e.message, false);
   }
 }
 
-function setPushState(text, ok){
-  const el = $('pushState');
+function setEmailState(text, ok){
+  const el = $('emailState');
   if(!el) return;
   el.textContent = text;
   el.className = ok ? 'ok' : 'warn';
 }
 
-function pushPayload(extra){
+function emailPayload(extra, smtpServer){
+  smtpServer = smtpServer || parseEmailSMTPServer($('emailSmtpServer').value);
   return Object.assign({
-    token: $('pushToken').value.trim(),
-    enabled: $('pushEnabled').checked,
+    enabled: $('emailEnabled').checked,
+    provider: $('emailProvider').value,
+    from: $('emailFrom').value.trim(),
+    to: $('emailTo').value.trim(),
+    smtp_host: smtpServer ? smtpServer.host : $('emailSmtpServer').value.trim(),
+    smtp_port: smtpServer ? smtpServer.port : 0,
+    security: $('emailSecurity').value,
+    username: $('emailUsername').value.trim() || $('emailFrom').value.trim(),
+    password: emailPasswordMasked ? '' : $('emailPassword').value,
     events: {
-      task_done: $('pushEvDone').checked,
-      task_fail: $('pushEvFail').checked,
+      task_done: $('emailEvDone').checked,
+      task_fail: $('emailEvFail').checked,
+      task_pending: $('emailEvPending').checked,
+      login_expired: $('emailEvLogin').checked,
     },
   }, extra || {});
 }
 
-async function savePush(){
+function applyEmailPreset(el){
+  const presets = {
+    qq: {label: 'QQ 邮箱', server: 'smtp.qq.com:465', security: 'smtps'},
+    '163': {label: '163 邮箱', server: 'smtp.163.com:465', security: 'smtps'},
+    gmail: {label: 'Gmail', server: 'smtp.gmail.com:465', security: 'smtps'},
+  };
+  const provider = el && el.dataset ? el.dataset.provider : '';
+  const preset = presets[provider];
+  if(!preset) return;
+  $('emailProvider').value = provider;
+  $('emailSmtpServer').value = preset.server;
+  $('emailSecurity').value = preset.security;
+  if(!$('emailUsername').value.trim() && $('emailFrom').value.trim()){
+    $('emailUsername').value = $('emailFrom').value.trim();
+  }
+  showMsg('emailMsg', preset.label + ' SMTP 参数已填入，请填写发件邮箱、授权码和收件邮箱。', true);
+}
+
+async function saveEmail(){
+  const smtpServer = parseEmailSMTPServer($('emailSmtpServer').value);
+  if(!smtpServer) return showMsg('emailMsg', 'SMTP 服务器请输入“主机:端口”，例如 smtp.qq.com:465。', false);
   try{
-    const r = await api('/api/pushplus/save', {
+    const r = await api('/api/email/save', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(pushPayload()),
+      body: JSON.stringify(emailPayload(null, smtpServer)),
     });
-    if(r.error) return showMsg('pushMsg', '保存失败: ' + r.error, false);
-    showMsg('pushMsg', '已保存', true);
-    loadPushConfig();
+    if(r.error) return showMsg('emailMsg', '保存失败: ' + r.error, false);
+    showMsg('emailMsg', '邮件配置已保存', true);
+    await loadEmailConfig();
   }catch(e){
-    showMsg('pushMsg', '保存异常: ' + e.message, false);
+    showMsg('emailMsg', '保存异常: ' + e.message, false);
   }
 }
 
-async function testPush(){
-  showMsg('pushMsg', '发送中…', true);
+async function testEmail(){
+  const smtpServer = parseEmailSMTPServer($('emailSmtpServer').value);
+  if(!smtpServer) return showMsg('emailMsg', 'SMTP 服务器请输入“主机:端口”，例如 smtp.qq.com:465。', false);
+  showMsg('emailMsg', '正在连接 SMTP 并发送测试邮件…', true);
   try{
-    const r = await api('/api/pushplus/test', {method: 'POST'});
-    if(r.error) return showMsg('pushMsg', '测试失败: ' + r.error, false);
-    showMsg('pushMsg', r.msg || '已发送，请查看微信', true);
+    const r = await api('/api/email/test', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(emailPayload(null, smtpServer)),
+    });
+    if(r.error) return showMsg('emailMsg', '测试失败: ' + r.error, false);
+    showMsg('emailMsg', r.msg || '测试邮件已提交，请检查收件箱', true);
   }catch(e){
-    showMsg('pushMsg', '测试异常: ' + e.message, false);
+    showMsg('emailMsg', '测试异常: ' + e.message, false);
   }
 }
 
-async function clearPushToken(){
-  if(!confirm('确定要清除已保存的 PushPlus token 吗？清除后不再推送。')) return;
+async function clearEmailPassword(){
+  if(!confirm('确定清除服务器上已保存的邮箱授权码吗？')) return;
+  const smtpServer = parseEmailSMTPServer($('emailSmtpServer').value);
+  if(!smtpServer) return showMsg('emailMsg', 'SMTP 服务器请输入“主机:端口”，例如 smtp.qq.com:465。', false);
   try{
-    const r = await api('/api/pushplus/save', {
+    const r = await api('/api/email/save', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({clear_token: true}),
+      body: JSON.stringify(emailPayload({password: '', clear_password: true}, smtpServer)),
     });
-    if(r.error) return showMsg('pushMsg', '清除失败: ' + r.error, false);
-    showMsg('pushMsg', '已清除 token', true);
-    loadPushConfig();
+    if(r.error) return showMsg('emailMsg', '清除失败: ' + r.error, false);
+    showMsg('emailMsg', '已清除保存的邮箱授权码', true);
+    await loadEmailConfig();
   }catch(e){
-    showMsg('pushMsg', '清除异常: ' + e.message, false);
+    showMsg('emailMsg', '清除异常: ' + e.message, false);
   }
 }
 

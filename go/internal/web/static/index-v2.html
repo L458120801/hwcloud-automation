@@ -68,9 +68,9 @@
         <span class="sidebar-nav-icon">⏰</span>
         <span>定时任务</span>
       </a>
-      <a class="sidebar-nav-item" data-nav="push">
-        <span class="sidebar-nav-icon">📱</span>
-        <span>通知推送</span>
+      <a class="sidebar-nav-item" data-nav="email">
+        <span class="sidebar-nav-icon">✉️</span>
+        <span>邮件通知</span>
       </a>
       <a class="sidebar-nav-item" data-nav="labs">
         <span class="sidebar-nav-icon">🧪</span>
@@ -135,9 +135,10 @@
             <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:24px;padding:16px;background:var(--color-bg-secondary);border-radius:var(--radius-lg)">
               <span style="color:var(--color-text-muted);font-size:var(--font-size-sm);font-weight:600">全部账号批量操作：</span>
               <button class="btn btn-secondary btn-sm" data-call="runAll" data-arg="keepalive">保活</button>
-              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="daily">一键日常</button>
-              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="weekly">一键周常</button>
-              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="gallery-publish">一键月度</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="daily">批量日常</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="weekly">批量周常</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="gallery-publish">批量任务</button>
+              <button class="btn btn-primary btn-sm" data-call="runAll" data-arg="grape">批量一次性</button>
             </div>
 
             <div id="accList" class="account-grid">
@@ -174,56 +175,104 @@
         </div>
       </div>
 
-      <!-- 通知推送页面 -->
-      <div id="pushPage" class="page-section" style="display:none">
+      <!-- 邮件通知页面 -->
+      <div id="emailPage" class="page-section" style="display:none">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">通知推送配置</h2>
+            <h2 class="card-title">邮件通知配置</h2>
           </div>
           <div class="card-body">
+            <input id="emailProvider" type="hidden" value="">
             <p style="color:var(--color-text-secondary);margin-bottom:24px;line-height:1.6">
-              使用 <a href="https://www.pushplus.plus" target="_blank" rel="noopener" style="color:var(--color-primary)">PushPlus</a> 推送任务结果到微信。
-              微信扫码登录后复制 token 填在下面即可。只有会加积分的任务（日常、每周任务、在开发者作品展览馆中发布作品等）结束后推送，保活、检查这类不推送。
+              通过 SMTP 发送日常、周常、月度任务结果和登录失效提醒。选择邮箱预设可自动填写服务器参数；发件邮箱需要先开启 SMTP，并填写邮箱提供的授权码或应用专用密码。
             </p>
 
             <div class="form-group">
-              <label class="form-label">PushPlus Token</label>
-              <input type="password" class="form-input" id="pushToken" placeholder="粘贴 PushPlus token" autocomplete="off" spellcheck="false">
-              <div class="form-hint">Token 仅保存在本机服务器，不会上传到其他地方</div>
+              <label class="form-label">邮箱服务器预设</label>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <button class="btn btn-secondary btn-sm" data-call="applyEmailPreset" data-provider="qq">QQ 邮箱</button>
+                <button class="btn btn-secondary btn-sm" data-call="applyEmailPreset" data-provider="163">163 邮箱</button>
+                <button class="btn btn-secondary btn-sm" data-call="applyEmailPreset" data-provider="gmail">Gmail</button>
+              </div>
+              <div class="form-hint">预设会填写 SMTP 服务器:端口和加密方式；不会覆盖邮箱地址或授权码。</div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">
+              <div class="form-group">
+                <label class="form-label" for="emailFrom">发件邮箱</label>
+                <input class="form-input" id="emailFrom" type="email" autocomplete="email" placeholder="sender@example.com">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="emailTo">收件邮箱</label>
+                <input class="form-input" id="emailTo" type="text" autocomplete="email" placeholder="可用逗号或分号分隔多个地址">
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">
+              <div class="form-group">
+                <label class="form-label" for="emailSmtpServer">SMTP 服务器</label>
+                <input class="form-input" id="emailSmtpServer" type="text" placeholder="smtp.example.com:465" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="emailSecurity">SMTP 加密</label>
+                <select class="form-input" id="emailSecurity">
+                  <option value="smtps">SMTPS（465）</option>
+                  <option value="starttls">STARTTLS（587）</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">
+              <div class="form-group">
+                <label class="form-label" for="emailUsername">SMTP 认证账号</label>
+                <input class="form-input" id="emailUsername" type="text" autocomplete="username" placeholder="通常是完整邮箱地址">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="emailPassword">邮箱授权码 / 应用专用密码</label>
+                <input class="form-input" id="emailPassword" type="password" autocomplete="new-password" placeholder="">
+                <div class="form-hint" id="emailPasswordHint">保存后不会回传密码；已保存密码会以掩码显示，留空表示保持不变。</div>
+              </div>
             </div>
 
             <div class="form-group">
-              <label class="form-label">当前状态</label>
-              <div id="pushState" style="color:var(--color-text-muted)">读取中…</div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">推送时机</label>
+              <label class="form-label">邮件通知事件</label>
               <div style="display:flex;gap:16px;flex-wrap:wrap">
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                  <input type="checkbox" id="pushEvDone" checked>
+                  <input type="checkbox" id="emailEvDone" checked>
                   <span>任务完成</span>
                 </label>
                 <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                  <input type="checkbox" id="pushEvFail" checked>
+                  <input type="checkbox" id="emailEvFail" checked>
                   <span>任务失败</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="emailEvPending" checked>
+                  <span>任务待同步</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="emailEvLogin" checked>
+                  <span>登录失效</span>
                 </label>
               </div>
             </div>
 
             <div class="form-group">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                <input type="checkbox" id="pushEnabled" checked>
-                <span class="form-label" style="margin:0">启用推送通知</span>
+                <input type="checkbox" id="emailEnabled" checked>
+                <span class="form-label" style="margin:0">启用邮件通知</span>
               </label>
             </div>
 
             <div style="display:flex;gap:12px;flex-wrap:wrap">
-              <button class="btn btn-primary" data-call="savePush">保存配置</button>
-              <button class="btn btn-secondary" data-call="testPush">发送测试</button>
-              <button class="btn btn-danger" data-call="clearPushToken">清除 Token</button>
+              <button class="btn btn-primary" data-call="saveEmail">保存配置</button>
+              <button class="btn btn-secondary" data-call="testEmail">发送通知测试</button>
+              <button class="btn btn-danger" data-call="clearEmailPassword">清除已保存密码</button>
             </div>
-            <div class="msg" id="pushMsg"></div>
+            <div class="form-group" style="margin-top:16px">
+              <span class="form-label">当前状态</span>
+              <div id="emailState" style="color:var(--color-text-muted)">读取中…</div>
+            </div>
+            <div class="msg" id="emailMsg"></div>
           </div>
         </div>
       </div>
@@ -529,7 +578,7 @@ document.querySelectorAll('[data-nav]').forEach(item => {
     const navNames = {
       'accounts': '账号管理',
       'timers': '定时任务',
-      'push': '通知推送',
+      'email': '邮件通知',
       'labs': '可用实验',
       'logs': '日志查看'
     };

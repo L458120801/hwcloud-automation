@@ -70,22 +70,29 @@ type Server struct {
 	jobMu sync.Mutex
 	jobs  map[string]*jobState
 
+	// 面板积分/成长中心状态的延迟跟进队列。
+	followupMu sync.Mutex
+	followups  map[string]*panelFollowupGroup
+
 	// 内置调度器V2，支持多账号独立调度。
 	schedulerV2 *SchedulerV2
 }
 
 // jobState 是一次长任务执行的状态。
 type jobState struct {
-	ID      string         `json:"id"`
-	Account string         `json:"account"`
-	Name    string         `json:"name"`
-	Label   string         `json:"label"`
-	Running bool           `json:"running"`
-	Step    string         `json:"step"`   // 当前在做什么
-	Result  map[string]any `json:"result"` // 最终结果
-	Error   string         `json:"error"`
-	Started time.Time      `json:"started"`
-	Ended   time.Time      `json:"ended"`
+	ID             string                               `json:"id"`
+	Account        string                               `json:"account"`
+	Name           string                               `json:"name"`
+	Label          string                               `json:"label"`
+	Running        bool                                 `json:"running"`
+	Pending        bool                                 `json:"pending,omitempty"`
+	Followup       bool                                 `json:"-"`
+	Step           string                               `json:"step"`   // 当前在做什么
+	Result         map[string]any                       `json:"result"` // 最终结果
+	Error          string                               `json:"error"`
+	Started        time.Time                            `json:"started"`
+	Ended          time.Time                            `json:"ended"`
+	StartSnapshots map[string]panelAccountStartSnapshot `json:"-"`
 }
 
 // pendingAccount 是「待定账号」：密码已验证通过，但登录流程还没走完。
@@ -99,6 +106,7 @@ type pendingAccount struct {
 
 // NewServer 创建面板服务。
 func NewServer(addr string) (*Server, error) {
+	removeLegacyPushPlusConfig()
 	store, err := account.NewStore()
 	if err != nil {
 		return nil, err
@@ -113,6 +121,7 @@ func NewServer(addr string) (*Server, error) {
 		loginFailAt: map[string]time.Time{},
 		probeCache:  map[string]probeSnapshot{},
 		jobs:        map[string]*jobState{},
+		followups:   map[string]*panelFollowupGroup{},
 	}
 
 	// 初始化调度器V2（支持多账号独立调度）
@@ -194,6 +203,7 @@ func svcLog(format string, args ...any) {
 }
 
 func (s *Server) Start() error {
+	s.resumePanelFollowups()
 	// 加载并启动调度器V2
 	if err := s.schedulerV2.LoadConfig(); err != nil {
 		return fmt.Errorf("加载调度器配置失败: %w", err)
@@ -271,10 +281,10 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/scheduler/schedule/update", guard(s.handleSchedulerUpdateSchedule))
 	mux.HandleFunc("/api/scheduler/schedule/delete", guard(s.handleSchedulerDeleteSchedule))
 	mux.HandleFunc("/api/scheduler/schedule/toggle", guard(s.handleSchedulerToggleSchedule))
-	// PushPlus 通知配置（token 由用户在面板自行填写）
-	mux.HandleFunc("/api/pushplus", guard(s.handlePushPlusGet))
-	mux.HandleFunc("/api/pushplus/save", guard(s.handlePushPlusSave))
-	mux.HandleFunc("/api/pushplus/test", guard(s.handlePushPlusTest))
+	// SMTP 邮件通知配置与测试发送。
+	mux.HandleFunc("/api/email", guard(s.handleEmailGet))
+	mux.HandleFunc("/api/email/save", guard(s.handleEmailSave))
+	mux.HandleFunc("/api/email/test", guard(s.handleEmailTest))
 
 	// API 前缀兜底：未注册的 /api/* 一律 404 JSON，而不是落到根路由返回 HTML。
 	// 放在所有具体路由之后注册，ServeMux 会优先匹配更具体的模式。
@@ -1253,12 +1263,43 @@ func taskLabel(name string) string {
 	return name
 }
 
+func runGrapeTask() map[string]any {
+	result, err := task.StarGrapeRepo(false)
+	return grapeJobResult(result, err)
+}
+
+func grapeJobResult(result map[string]any, err error) map[string]any {
+	title := huawei.GrowTagTitle(huawei.TagGrapeOpenSource)
+	if err != nil {
+		return map[string]any{
+			"label": taskLabel("grape"), "ok": false, "msg": err.Error(),
+			"steps": []map[string]any{{"name": title, "ok": false, "msg": err.Error()}},
+		}
+	}
+	done, _ := result["ok"].(bool)
+	manual, _ := result["need_bind"].(bool)
+	if result["need_manual"] == true {
+		manual = true
+	}
+	if manual {
+		result["need_manual"] = true
+	}
+	msg, _ := result["msg"].(string)
+	return map[string]any{
+		"label": taskLabel("grape"), "ok": done, "pending": manual, "msg": msg,
+		"steps": []map[string]any{{
+			"name": title, "ok": done, "pending": manual, "manual": manual,
+			"msg": msg, "detail": result,
+		}},
+	}
+}
+
 // shouldLogRunRequest 避免把只读任务列表查询记成任务执行记录。
 func shouldLogRunRequest(name string) bool {
 	return name != "tasks" && name != "task-status"
 }
 
-// startJob 启动一个后台长任务（日常/周常），立即返回 job 状态。
+// startJob 启动一个后台任务（日常/周常/月度/Grape），立即返回 job 状态。
 //
 // 同一账号同一任务不允许并发：重复点击会返回「已在执行中」，
 // 避免用户连点两下同时开两个浏览器把登录态互相踢掉。
@@ -1289,7 +1330,7 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 		var oldest string
 		var oldestAt time.Time
 		for k, v := range s.jobs {
-			if v.Running {
+			if v.Running || v.Pending || v.Followup {
 				continue
 			}
 			if oldest == "" || v.Started.Before(oldestAt) {
@@ -1312,7 +1353,12 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 			defer func() {
 				if r := recover(); r != nil {
 					svcLog("[job] %s panic: %v", jobID, r)
-					s.finishJob(jobID, nil, fmt.Sprintf("内部错误: %v", r))
+					res := map[string]any{"label": taskLabel(name), "ok": false, "msg": fmt.Sprintf("内部错误: %v", r)}
+					if name == "daily" {
+						s.finishDailyJob(jobID, res, "内部错误", nil)
+					} else {
+						s.finishJob(jobID, res, "内部错误: "+fmt.Sprint(r))
+					}
 				}
 			}()
 
@@ -1324,13 +1370,35 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 			// （实测卡了 8 分钟，Camoufox 那边早就登录成功了）。
 			if ok, msg := s.ensureAlive(id, "执行「"+taskLabel(name)+"」时发现离线"); !ok {
 				svcLog("[job] %s 会话不可用: %s", jobID, msg)
-				s.finishJob(jobID, map[string]any{
+				res := map[string]any{
 					"label": taskLabel(name),
 					"ok":    false,
 					"msg":   "账号离线，自动登录失败：" + msg,
 					"steps": []map[string]any{{"name": "自动登录", "ok": false, "msg": msg}},
-				}, "账号离线："+msg)
+				}
+				if name == "daily" {
+					s.finishDailyJob(jobID, res, "账号离线："+msg, nil)
+				} else {
+					s.finishJob(jobID, res, "账号离线："+msg)
+				}
 				return
+			}
+
+			if len(panelTaskTags(name)) > 0 {
+				s.setJobStep(jobID, "开始前刷新积分并查询任务状态")
+				snapshot := capturePanelStartSnapshot(id, name)
+				s.setJobStartSnapshots(jobID, map[string]panelAccountStartSnapshot{id: snapshot})
+				if snapshot.StatusError != "" {
+					svcLog("[job] %s 开始前任务状态查询失败，继续执行并通知: %s", jobID, snapshot.StatusError)
+				}
+				if snapshot.AllDone {
+					msg := "本轮相关任务均已完成，整项跳过"
+					svcLog("[job] %s %s", jobID, msg)
+					s.finishJobSkippedNoNotify(jobID, map[string]any{
+						"label": taskLabel(name), "ok": true, "skipped": true, "msg": msg,
+					})
+					return
+				}
 			}
 
 			s.setJobStep(jobID, "执行中")
@@ -1338,6 +1406,8 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 				switch name {
 				case "daily":
 					return s.runDaily()
+				case "grape":
+					return runGrapeTask()
 				case "cloud-practice":
 					// 鸿蒙「云端实践」(+100/周)。开浏览器 → 授权临时凭据 →
 					// 等 DevSpace 容器就绪 → 平台侧自己上报。
@@ -1391,7 +1461,15 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 		if e, ok := res["error"].(string); ok {
 			errMsg = e
 		}
-		s.finishJob(jobID, res, errMsg)
+		if name == "daily" {
+			pendingAccounts := []string(nil)
+			if resultPending(res) {
+				pendingAccounts = []string{id}
+			}
+			s.finishDailyJob(jobID, res, errMsg, pendingAccounts)
+		} else {
+			s.finishJob(jobID, res, errMsg)
+		}
 	}()
 
 	return &cp, nil
@@ -1412,11 +1490,14 @@ func (s *Server) finishJob(jobID string, res map[string]any, errMsg string) {
 	var notifyInfo *jobNotify
 	if j, ok := s.jobs[jobID]; ok {
 		j.Running = false
+		j.Pending = resultPending(res)
 		j.Result = res
 		j.Error = errMsg
 		j.Ended = time.Now()
 		j.Step = "已完成"
-		if errMsg != "" {
+		if j.Pending {
+			j.Step = "待同步复核"
+		} else if errMsg != "" {
 			j.Step = "失败"
 		}
 		svcLog("[job] %s 结束（%s）", jobID, time.Since(j.Started).Round(time.Second))
@@ -1424,202 +1505,70 @@ func (s *Server) finishJob(jobID string, res map[string]any, errMsg string) {
 		// 在 jobMu 里做网络 I/O 会卡住所有 /api/jobs 轮询 ——
 		// 前端立刻表现为「进度条纹丝不动」。
 		notifyInfo = &jobNotify{
-			Name:    j.Name,
-			Label:   j.Label,
-			Account: j.Account,
-			Result:  res,
-			ErrMsg:  errMsg,
-			Elapsed: time.Since(j.Started),
+			JobID:          j.ID,
+			Name:           j.Name,
+			Label:          j.Label,
+			Account:        j.Account,
+			Result:         res,
+			ErrMsg:         errMsg,
+			Elapsed:        time.Since(j.Started),
+			StartSnapshots: clonePanelStartSnapshots(j.StartSnapshots),
 		}
 	}
 	s.jobMu.Unlock()
 
-	// 2026-11-23：任务结束后现查积分写持久缓存（显式更新时机）。
-	// 放 goroutine：finishJob 之后马上要发推送、前端也在轮询 /api/jobs，
-	// 别让一次积分查询（最多 25 秒超时）拖住任何一条路径。
 	if notifyInfo != nil {
+		notifyInfo.PointCaption = panelStartPointCaption(notifyInfo.StartSnapshots)
+		if len(notifyInfo.StartSnapshots) > 0 {
+			notifyInfo.PointSnapshot = panelStartPointLines(s, notifyInfo)
+			s.enqueuePanelFollowup(notifyInfo, nil)
+		} else {
+			// 会话准备失败、尚未进入任务时没有开始快照；仍发送执行错误，
+			// 积分只展示当前缓存，不启动无意义的十轮复核。
+			notifyInfo.PointSnapshot = s.cachedBeanLines(notifyInfo)
+			notifyInfo.PointCaption = "当前缓存总积分（任务未开始）"
+		}
 		go func() {
-			s.refreshBeansAfterJob(notifyInfo)
-			go s.notifyJobDone(notifyInfo)
+			s.notifyJobDone(notifyInfo)
 		}()
 	}
 }
 
+func (s *Server) finishJobSkippedNoNotify(jobID string, result map[string]any) {
+	s.jobMu.Lock()
+	if job := s.jobs[jobID]; job != nil {
+		job.Running = false
+		job.Pending = false
+		job.Followup = false
+		job.Result = result
+		job.Error = ""
+		job.Ended = time.Now()
+		job.Step = "已跳过"
+	}
+	s.jobMu.Unlock()
+}
+
 // jobNotify 是 finishJob 传给推送层的快照。
 type jobNotify struct {
-	Name    string // 任务名（daily/weekly/keepalive…），用于决定是否推送
-	Label   string
-	Account string
-	Result  map[string]any
-	ErrMsg  string
-	Elapsed time.Duration
+	JobID          string // 面板异步 job ID；CLI 通知为空
+	Name           string // 任务名（daily/weekly/keepalive…），用于决定是否推送
+	Label          string
+	Account        string
+	Result         map[string]any
+	ErrMsg         string
+	Elapsed        time.Duration
+	PointSnapshot  []beanLine
+	PointCaption   string
+	StartSnapshots map[string]panelAccountStartSnapshot
+	TaskReports    []panelTaskMailReport
+	FinalReview    bool
 }
 
-// notifyJobDone 把任务结果整理成人话推送到 PushPlus。
-//
-// 推送是纯附加功能：任何失败都只记日志，绝不影响任务本身的成败判定。
-func (s *Server) notifyJobDone(n *jobNotify) {
-	if n == nil {
-		return
-	}
-	// 只通知「产积分」的任务结束。
-	//
-	// 保活、检查、积分查询这类任务不通知：它们一天跑很多次，
-	// 每次都推一条只会变成骚扰。判断依据是 job 名而不是结果内容 ——
-	// 名字来自 startJob/startBatchJob，稳定可控。
-	if !pushWorthyTask(n.Name) {
-		return
-	}
-
-	cfg := currentPushConfig()
-	if cfg == nil || !cfg.Enabled || strings.TrimSpace(cfg.Token) == "" {
-		return
-	}
-
-	status := "成功"
-	event := "task_done"
-	if resultFailed(n.Result) || n.ErrMsg != "" {
-		status = "失败"
-		event = "task_fail"
-	}
-	if event == "task_done" && !cfg.Events.TaskDone {
-		return
-	}
-	if event == "task_fail" && !cfg.Events.TaskFail {
-		return
-	}
-
-	// 正文只报积分，不带任务步骤明细 —— 细节面板上看得到，
-	// 推送到微信是为了「跑完一眼知道每个号多少分」。
-	// 多账号时逐行列出并给合计；单账号就只一行。
-	beanLines, beanTotal, beanAny := s.pushBeanLines(n)
-
-	var b strings.Builder
-	// 换行用 LF 常量拼接，不在源码里写转义（外部脚本处理时会吞反斜杠）。
-	b.WriteString(n.Label)
-	b.WriteString(" ")
-	b.WriteString(status)
-	b.WriteString(LF)
-
-	// 逐账号积分：一行一个，最后给总数
-	for _, bl := range beanLines {
-		b.WriteString("  ")
-		b.WriteString(bl.Label)
-		b.WriteString("：")
-		if bl.OK {
-			fmt.Fprintf(&b, "%d", bl.Beans)
-		} else {
-			b.WriteString("—（未知）")
-		}
-		b.WriteString(LF)
-	}
-	if len(beanLines) > 1 && beanAny {
-		if allBeansKnown(beanLines) {
-			fmt.Fprintf(&b, "  合计：%d", beanTotal)
-		} else {
-			fmt.Fprintf(&b, "  已知部分合计：%d（含未知账号）", beanTotal)
-		}
-		b.WriteString(LF)
-	}
-
-	fmt.Fprintf(&b, "耗时：%s", n.Elapsed.Round(time.Second))
-	b.WriteString(LF)
-	if n.ErrMsg != "" {
-		fmt.Fprintf(&b, "错误：%s", clipStr(n.ErrMsg, 120))
-		b.WriteString(LF)
-	}
-	fmt.Fprintf(&b, "时间：%s", time.Now().Format("01-02 15:04"))
-
-	title := fmt.Sprintf("【hwcloud】%s 积分 %s", n.Label, status)
-	if beanAny {
-		if len(beanLines) == 1 {
-			title = fmt.Sprintf("【hwcloud】%s 积分 %d", beanLines[0].Label, beanLines[0].Beans) + "（" + status + "）"
-		} else {
-			if allBeansKnown(beanLines) {
-				title = fmt.Sprintf("【hwcloud】积分合计 %d（%s %s）", beanTotal, n.Label, status)
-			} else {
-				title = fmt.Sprintf("【hwcloud】已知部分积分 %d（%s %s）", beanTotal, n.Label, status)
-			}
-		}
-	}
-	if err := sendPushPlus(cfg.Token, title, b.String(), cfg.Topic); err != nil {
-		svcLog("[pushplus] 推送失败（%s）：%v", event, err)
-		return
-	}
-	svcLog("[pushplus] 平台已接受（%s）：%s", event, title)
-}
-
-// pushWorthyTask 判断某类任务结束后是否值得推送。
-//
-// 只有「跑一轮会实打实加积分」的任务才推：
-//
-//	daily / weekly / gallery-publish / cloud-practice  → 推
-//	keepalive / tasks / beans / session / check 等      → 不推
-//
-// 批量任务的名字是 startBatchJob 传进来的同一个 name（daily/weekly/...），
-// 所以这里按 name 判断即可，不用区分单账号还是全部账号。
-func pushWorthyTask(name string) bool {
-	switch name {
-	case "daily", "weekly", "gallery-publish", "cloud-practice", "harmony-star-run":
-		return true
-	}
-	return false
-}
-
-// beanLine 是推送里「一个账号一行」的数据。
+// beanLine 是邮件中「一个账号一行」的积分明细。
 type beanLine struct {
 	Label string // 备注(手机号) 或 手机号
 	Beans int
 	OK    bool // false 表示取不到积分（离线/接口失败）
-}
-
-// pushBeanLines 返回本次任务涉及账号的积分明细。
-//
-// 单个账号任务：只返回该账号一行。
-// 全部账号任务（Account == "all"）：返回每个账号一行，外加总数。
-//
-// 取不到积分的账号（离线/接口失败）标记 OK=false，正文里显示「—」，
-// 不参与总数 —— 显示 0 会让人误以为积分归零。
-func (s *Server) pushBeanLines(n *jobNotify) (lines []beanLine, total int, anyOK bool) {
-	if n.Account != batchAllID {
-		label := accountLabelForNotify(s, n.Account)
-		if label == "" {
-			label = "默认账号"
-		}
-		if beans, ok := s.beansForNotify(n.Account); ok {
-			return []beanLine{{Label: label, Beans: beans, OK: true}}, beans, true
-		}
-		return []beanLine{{Label: label, OK: false}}, 0, false
-	}
-	// 全部账号：逐个列
-	selected := map[string]bool{}
-	if raw, err := json.Marshal(n.Result["accounts"]); err == nil {
-		var accounts []struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(raw, &accounts) == nil {
-			for _, account := range accounts {
-				selected[account.ID] = true
-			}
-		}
-	}
-	for _, a := range s.store.List() {
-		if len(selected) > 0 && !selected[a.ID] {
-			continue
-		}
-		label := a.ID
-		if a.Remark != "" {
-			label = a.Remark
-		}
-		if beans, ok := s.beansForNotify(a.ID); ok {
-			lines = append(lines, beanLine{Label: label, Beans: beans, OK: true})
-			total += beans
-			anyOK = true
-		} else {
-			lines = append(lines, beanLine{Label: label, OK: false})
-		}
-	}
-	return lines, total, anyOK
 }
 
 // beansForNotify 通知用的积分：优先现查（这是任务刚结束的显式时机），
@@ -1668,26 +1617,24 @@ func accountLabelForNotify(s *Server, id string) string {
 
 // batchAllID 是「全部账号」的虚拟账号 ID。
 //
-// 面板上的「一键日常 / 一键周常 / 一键月度任务」按钮用它作为 id，
+// 面板上的批量任务按钮用它作为 id，
 // 后端遍历 store 里的所有账号串行执行。用虚拟 ID 而不是新增接口的理由：
 // 前端只需要把 id 换成 "all"，其余（job 轮询、日志、按钮禁用）完全复用。
 const batchAllID = "all"
 
-// batchMustDo 定义每个批量任务「必须完成的项」。
+// batchMustDo 定义 CLI 批量日常/周常/月度预检的必做项。
 //
-// 用途：批量执行前先查该账号的任务状态，**全部命中就整号跳过**，
-// 不再启动浏览器。这和 runDaily 内部的步骤级 skipIfDone 是两层：
-//   - 步骤级：某个子任务已完成就跳过那一步，其余继续
-//   - 账号级：整组都完成就一个浏览器都不开（快得多，也不触发风控）
+// 面板异步任务用 panelTaskTags 取更完整的状态快照；两种入口都会在
+// 整组已完成时跳过执行。
 //
 // 匹配串来自成长中心的真实 task_tag（2026-11-23 新版接口实测）。
 //
-// 当前目录共 11 项：
+// 当前成长中心目录共 11 项：
 //
 //	DAILY   每日签到 / 体验 AI DevSpace / 每日浏览一个鸿蒙案例 / Star一个鸿蒙案例代码仓 / 体验AI云原生实践案例
 //	WEEKLY  每周Star一个Agent开发实践中心代码仓 / 每周给该中心代码仓提 Issue / 每周实践一次鸿蒙案例 / 给AI云原生开发实践中心提 Issue
 //	MONTHLY 在开发者作品展览馆中发布作品
-//	LIMIT   Star开源项目Grape代码仓
+//	LIMIT   Star开源项目Grape代码仓（由面板的一次性入口独立执行）
 //
 // 注意：新清单**没有「每日发布文章」**，旧 blog 项已移除，
 // 否则整号预检永远判「没做完」，每天仍会白跑发文章。
@@ -1784,9 +1731,10 @@ func (s *Server) accountBatchDone(acctID, name string) (bool, int, int, error) {
 //   - 串行失败好定位：日志里能看清是哪个号在第几步挂的。
 //
 // 为什么不让前端循环调 startJob：
-//   前端循环只能点一个等一个，中途刷新页面就丢了；而且每个账号
-//   各占一个 job 条目，20 条上限一满就互相挤掉。这里合成一个 job，
-//   进度写进 Step，结果按账号聚合。
+//
+//	前端循环只能点一个等一个，中途刷新页面就丢了；而且每个账号
+//	各占一个 job 条目，20 条上限一满就互相挤掉。这里合成一个 job，
+//	进度写进 Step，结果按账号聚合。
 func (s *Server) startBatchJob(name string) (*jobState, error) {
 	s.jobMu.Lock()
 	for _, j := range s.jobs {
@@ -1813,7 +1761,7 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 		var oldest string
 		var oldestAt time.Time
 		for k, v := range s.jobs {
-			if v.Running {
+			if v.Running || v.Pending || v.Followup {
 				continue
 			}
 			if oldest == "" || v.Started.Before(oldestAt) {
@@ -1840,16 +1788,76 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 			return
 		}
 
-		// 按账号聚合结果，最后一次性写进 job.Result。
-		type acctResult struct {
-			ID     string   `json:"id"`
-			Remark string   `json:"remark,omitempty"`
-			OK     bool     `json:"ok"`
-			Msg    string   `json:"msg"`
-			Steps  []string `json:"steps,omitempty"`
+		// 所有账号都先取任务开始快照，避免批处理中先执行的账号改变
+		// 后续账号“任务开始前”的判定与积分基线。
+		startSnapshots := make(map[string]panelAccountStartSnapshot, len(list))
+		preflightErrors := make(map[string]string)
+		allPrecompleted := len(panelTaskTags(name)) > 0
+		for idx, acc := range list {
+			label := acc.ID
+			if acc.Remark != "" {
+				label = acc.Remark + "(" + acc.ID + ")"
+			}
+			s.setJobStep(jobID, fmt.Sprintf("开始前查询 [%d/%d] %s 的任务和积分…", idx+1, len(list), label))
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						preflightErrors[acc.ID] = fmt.Sprintf("开始前状态查询内部错误：%v", r)
+						startSnapshots[acc.ID] = panelAccountStartSnapshot{
+							Points: cachedPanelPoints(acc.ID), Tasks: map[string]panelTaskSnapshot{},
+							StatusError: "开始前状态查询内部错误",
+						}
+						allPrecompleted = false
+						svcLog("[batch] %s %s 开始前预检异常，继续其他账号: %v", jobID, label, r)
+					}
+				}()
+				if len(panelTaskTags(name)) == 0 {
+					allPrecompleted = false
+					if ok, msg := s.ensureAlive(acc.ID, "批量「"+taskLabel(name)+"」时发现离线"); !ok {
+						preflightErrors[acc.ID] = "账号离线：" + msg
+					}
+					return
+				}
+				if ok, msg := s.ensureAlive(acc.ID, "批量「"+taskLabel(name)+"」时发现离线"); !ok {
+					preflightErrors[acc.ID] = "账号离线：" + msg
+					startSnapshots[acc.ID] = panelAccountStartSnapshot{
+						Points: cachedPanelPoints(acc.ID), Tasks: map[string]panelTaskSnapshot{},
+						StatusError: "账号离线，开始前无法读取成长中心任务状态",
+					}
+					allPrecompleted = false
+					return
+				}
+				snapshot := capturePanelStartSnapshot(acc.ID, name)
+				startSnapshots[acc.ID] = snapshot
+				if snapshot.StatusError != "" {
+					svcLog("[batch] %s %s 开始前任务状态查询失败，继续执行并通知: %s", jobID, label, snapshot.StatusError)
+				}
+				if !snapshot.AllDone {
+					allPrecompleted = false
+				}
+			}()
 		}
-		results := make([]acctResult, 0, len(list))
-		succeeded := 0
+		s.setJobStartSnapshots(jobID, startSnapshots)
+		if allPrecompleted {
+			results := make([]batchJobAccountResult, 0, len(list))
+			for _, acc := range list {
+				results = append(results, batchJobAccountResult{
+					ID: acc.ID, Remark: acc.Remark, OK: true,
+					Msg: "本轮相关任务均已完成，整项跳过",
+				})
+			}
+			s.finishJobSkippedNoNotify(jobID, map[string]any{
+				"label": "全部 · " + taskLabel(name), "ok": true, "skipped": true,
+				"msg":      "所有账号的本轮相关任务均已完成，整项跳过，无需邮件通知",
+				"accounts": results,
+			})
+			return
+		}
+
+		// 按账号聚合结果，最后一次性写进 job.Result。
+		results := make([]batchJobAccountResult, 0, len(list))
+		succeeded, pendingCount := 0, 0
+		var pendingAccounts []string
 
 		for idx, acc := range list {
 			label := acc.ID
@@ -1860,7 +1868,7 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 			s.setJobStep(jobID, stepMsg)
 			svcLog("[batch] %s %s", jobID, stepMsg)
 
-			ar := acctResult{ID: acc.ID, Remark: acc.Remark}
+			ar := batchJobAccountResult{ID: acc.ID, Remark: acc.Remark}
 
 			// 每个账号包一层 recover：一个号 panic 不能拖垮整批。
 			func() {
@@ -1872,36 +1880,21 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 					}
 				}()
 
-				// 会话检查放在 withAccount 之外（withAccount 持有 s.mu，
-				// 而 ensureAlive 内部也可能要拿锁，会自锁死）。
-				//
-				// 【顺序很重要】保活必须在预检之前：
-				// 预检查任务状态要用 cookie 调接口，会话过期直接 403
-				// （实测 2026-11-09 批量 daily 时热情号就撞上了）。
-				// 保活本身很便宜（会话有效时只做一次 HTTP 检查），
-				// 换来的是预检能正常读到状态、真正省掉整套浏览器流程。
-				if ok, msg := s.ensureAlive(acc.ID, "批量「"+taskLabel(name)+"」时发现离线"); !ok {
+				if msg := preflightErrors[acc.ID]; msg != "" {
 					ar.OK = false
-					ar.Msg = "账号离线：" + msg
+					ar.Msg = msg
 					return
 				}
-
-				// ---------- 账号级预检：本轮任务全做完就整号跳过 ----------
-				//
-				// 会话已经就绪，现在读任务状态才有效。
-				// 如果这个号今天/本周/本月的任务都已经完成，就不再往下跑，
-				// 省掉整套浏览器流程（实测从 30+ 秒降到 1 秒）。
-				if _, hasMustDo := batchMustDo[name]; hasMustDo {
-					done, hit, total, derr := s.accountBatchDone(acc.ID, name)
-					if derr != nil {
-						// 查不到状态不算失败：继续正常执行（宁可多跑不要漏做）
-						svcLog("[batch] %s %s 状态查询失败（继续执行）: %v", jobID, label, derr)
-					} else if done {
-						ar.OK = true
-						ar.Msg = fmt.Sprintf("本轮 %s 已全部完成（%d/%d），跳过", taskLabel(name), hit, total)
-						svcLog("[batch] %s %s %s", jobID, label, ar.Msg)
-						return
+				if snapshot := startSnapshots[acc.ID]; snapshot.AllDone {
+					ar.OK = true
+					ar.Msg = "本账号本轮相关任务均已完成，跳过执行"
+					for _, tag := range panelTaskTags(name) {
+						ar.Steps = append(ar.Steps, map[string]any{
+							"name": huawei.GrowTagTitle(tag), "ok": true,
+							"msg": "任务开始前已确认完成",
+						})
 					}
+					return
 				}
 
 				var res map[string]any
@@ -1912,6 +1905,10 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 					ar.OK = true
 					ar.Msg = "会话已就绪"
 					return
+				case "grape":
+					res = s.withAccount(acc.ID, func() any {
+						return runGrapeTask()
+					}).(map[string]any)
 				case "gallery-publish":
 					res = s.withAccount(acc.ID, func() any {
 						r, e := task.RunGalleryPublish(task.GalleryOptions{})
@@ -1944,17 +1941,11 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 					return
 				}
 				ar.OK, _ = res["ok"].(bool)
+				ar.Pending = resultPending(res)
 				ar.Msg, _ = res["msg"].(string)
 				if steps, ok := res["steps"].([]map[string]any); ok {
 					for _, st := range steps {
-						nm, _ := st["name"].(string)
-						sm, _ := st["msg"].(string)
-						okv, _ := st["ok"].(bool)
-						mark := "✓"
-						if !okv {
-							mark = "✗"
-						}
-						ar.Steps = append(ar.Steps, mark+" "+nm+"："+sm)
+						ar.Steps = append(ar.Steps, st)
 					}
 				}
 			}()
@@ -1962,15 +1953,13 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 			if ar.OK {
 				succeeded++
 			}
+			if ar.Pending {
+				pendingCount++
+				pendingAccounts = appendUniqueStrings(pendingAccounts, acc.ID)
+			}
 			results = append(results, ar)
 
 			svcLog("[batch] %s %s → ok=%v %s", jobID, label, ar.OK, clipStr(ar.Msg, 120))
-
-			// 2026-11-23：每个账号跑完后现查积分写缓存（显式更新时机）。
-			// keepalive 不产积分，跳过。
-			if name != "keepalive" {
-				refreshAccountBeans(acc.ID)
-			}
 
 			// 账号之间留间隔，避免连续请求触发风控。保活很快，间隔小一点。
 			if idx < len(list)-1 {
@@ -1986,7 +1975,8 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 			}
 		}
 
-		summary := fmt.Sprintf("成功 %d，失败 %d", succeeded, len(results)-succeeded)
+		failedCount := len(results) - succeeded - pendingCount
+		summary := fmt.Sprintf("成功 %d，待同步 %d，失败 %d", succeeded, pendingCount, failedCount)
 		var lines []string
 		for _, r := range results {
 			l := r.ID
@@ -1994,23 +1984,46 @@ func (s *Server) startBatchJob(name string) (*jobState, error) {
 				l = r.Remark
 			}
 			mark := "✓"
-			if !r.OK {
+			if r.Pending {
+				mark = "⏳"
+			} else if !r.OK {
 				mark = "✗"
 			}
-			lines = append(lines, mark+" "+l+"："+clipStr(r.Msg, 80))
+			steps := []string{}
+			for _, step := range r.Steps {
+				name, _ := step["name"].(string)
+				msg, _ := step["msg"].(string)
+				stepMark := "✓"
+				if pending, _ := step["pending"].(bool); pending {
+					stepMark = "⏳"
+				} else if ok, _ := step["ok"].(bool); !ok {
+					stepMark = "✗"
+				}
+				steps = append(steps, stepMark+" "+name+"："+msg)
+			}
+			if len(steps) > 0 {
+				lines = append(lines, mark+" "+l+"："+clipStr(strings.Join(steps, "；"), 180))
+			} else {
+				lines = append(lines, mark+" "+l+"："+clipStr(r.Msg, 80))
+			}
 		}
-		s.finishJob(jobID, map[string]any{
+		result := map[string]any{
 			"label":    "全部 · " + taskLabel(name),
 			"ok":       succeeded == len(results),
+			"pending":  pendingCount > 0,
 			"msg":      summary,
 			"accounts": results,
 			"lines":    lines,
-		}, func() string {
-			if succeeded == len(results) {
-				return ""
-			}
-			return summary
-		}())
+		}
+		errMsg := ""
+		if failedCount > 0 {
+			errMsg = summary
+		}
+		if name == "daily" {
+			s.finishDailyJob(jobID, result, errMsg, pendingAccounts)
+		} else {
+			s.finishJob(jobID, result, errMsg)
+		}
 		svcLog("[batch] %s 结束：%s", jobID, summary)
 	}()
 
@@ -2121,12 +2134,12 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 
 	// 全部账号批量执行：id=all。
 	//
-	// 只允许长任务批次（daily/weekly/gallery-publish/keepalive）。
-	// 单步任务（签到、Star 等）批量做没有意义 —— 一键任务里已经包含，
-	// 而且重复点容易触发风控。
+	// 只允许面板任务批次（daily/weekly/grape/gallery-publish/keepalive）。
+	// 签到、仓库 Star 等步骤任务已包含在日常/周常中；Grape 一次性任务
+	// 作为独立入口明确支持批量执行。
 	if id == batchAllID {
 		switch name {
-		case "daily", "weekly", "gallery-publish", "keepalive":
+		case "daily", "weekly", "grape", "gallery-publish", "keepalive":
 			job, err := s.startBatchJob(name)
 			if err != nil {
 				writeJSON(w, map[string]any{"error": err.Error()})
@@ -2140,7 +2153,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			writeJSON(w, map[string]any{
-				"error": "不支持批量执行的任务: " + name + "（仅支持 daily / weekly / gallery-publish / keepalive）",
+				"error": "不支持批量执行的任务: " + name + "（仅支持 daily / weekly / grape / gallery-publish / keepalive）",
 			})
 			return
 		}
@@ -2157,10 +2170,8 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 		svcLog("[run] %s 请求「%s」", id, taskLabel(name))
 	}
 
-	// 长任务（日常/周常/作品发布）走异步：同步跑要几分钟到几十分钟，
-	// HTTP 会超时，前端表现就是「点了没反应」。这里立即返回 job id，
-	// 后台执行，前端轮询 /api/jobs 看进度。
-	if name == "daily" || name == "weekly" || name == "cloud-practice" || name == "gallery-publish" {
+	// 日常、周常、月度和 Grape 一次性任务走异步 job，前端轮询 /api/jobs。
+	if name == "daily" || name == "weekly" || name == "grape" || name == "cloud-practice" || name == "gallery-publish" {
 		job, err := s.startJob(id, name)
 		if err != nil {
 			writeJSON(w, map[string]any{"error": err.Error()})
@@ -2778,16 +2789,6 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return res
 
-		case "grape":
-			// Star 开源项目 Grape 代码仓（新清单一次性 +50）。
-			// 判据在成长中心，绑定态在实践中心 /api/github/status；
-			// 没绑 GitHub 会如实返回 need_bind，不伪造成功。
-			res, err := task.StarGrapeRepo(false)
-			if err != nil {
-				return map[string]any{"error": err.Error()}
-			}
-			return res
-
 		case "ict":
 			// 旧版 ICT 创新赛状态查询（仅保留独立手动入口，不属于当前 11 项）。
 			// 只做只读探测：报名/实名为人工步骤，这里如实回报当前卡在哪一步。
@@ -2861,7 +2862,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	// 2026-11-23：做完任务后现查一次积分写缓存（显式更新时机）。
 	// 只对「产积分」的任务查：查询/工具类（tasks/beans/session/check/...）
 	// 不产积分，查了也是原值。失败不报错 —— 缓存保持旧值即可。
-	if pushWorthyTask(name) {
+	if producesPointsTask(name) {
 		refreshAccountBeans(id)
 	}
 
@@ -3020,19 +3021,19 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
-//
 // 为什么需要这个接口：GitCode 登录要过滑块，而浏览器跑在服务器的 Xvfb 上。
 // 用户看不到画面就无从操作，也不知道端口和密码。以前这些信息只写在
 // docs/VNC与验证码.md 里，用户卡住时根本想不到去翻文档。
 //
 // 返回字段：
-//   available   VNC 是否可用（x11vnc 在监听）
-//   port        端口（默认 5901）
-//   password    密码明文。x11vnc 的 -rfbauth 文件是 DES 加密的，
-//               无法反解，所以这里读的是部署时写在环境变量或文件里的明文副本
-//   password_source  密码从哪来（方便排障）
-//   tunnel_cmd  SSH 隧道命令，前端直接展示给用户复制
-//   display     对应的 X display
+//
+//	available   VNC 是否可用（x11vnc 在监听）
+//	port        端口（默认 5901）
+//	password    密码明文。x11vnc 的 -rfbauth 文件是 DES 加密的，
+//	            无法反解，所以这里读的是部署时写在环境变量或文件里的明文副本
+//	password_source  密码从哪来（方便排障）
+//	tunnel_cmd  SSH 隧道命令，前端直接展示给用户复制
+//	display     对应的 X display
 //
 // 安全：这个接口在 requireAuth 后面，只有登录面板的管理员能读。
 // VNC 本身只监听 127.0.0.1，外部必须经 SSH 隧道，所以密码即使泄露
@@ -3974,9 +3975,10 @@ func (s *Server) currentUsername(id string) string {
 //   - 定时任务（keepalive）检查到会话失效
 //
 // 为什么放在这里而不是每个 handler 里各写一遍：
-//   登录要串行（Camoufox 是单实例服务，且同一账号并发登录会互相踢掉），
-//   所以用 s.loginMu 串行化，并且同一个账号短时间内失败过就不再重试，
-//   避免一次批量操作把登录服务打爆（每次登录要开浏览器、过滑块，约 30-60 秒）。
+//
+//	登录要串行（Camoufox 是单实例服务，且同一账号并发登录会互相踢掉），
+//	所以用 s.loginMu 串行化，并且同一个账号短时间内失败过就不再重试，
+//	避免一次批量操作把登录服务打爆（每次登录要开浏览器、过滑块，约 30-60 秒）。
 //
 // 返回值 ok 表示「调用后账号是否可用」，reason 用于日志与前端提示。
 func (s *Server) autoLogin(id, reason string) (bool, string) {
@@ -4038,6 +4040,9 @@ func (s *Server) autoLogin(id, reason string) (bool, string) {
 		})
 		fmt.Printf("[autoLogin] %s 失败（%s）：%s\n", id, elapsed, msg)
 		svcLog("[autoLogin] %s 失败（%s）：%s", id, elapsed, msg)
+		go s.notify("login_expired", "[hwcloud] 账号会话失效",
+			fmt.Sprintf("账号：%s\n自动登录失败：%s\n触发原因：%s\n时间：%s",
+				id, msg, reason, time.Now().Format("2006-01-02 15:04:05")))
 		return false, msg
 	}
 
@@ -4369,15 +4374,17 @@ func (s *Server) runHarmonyStarBrowserWithRelogin(sess *huawei.Session, stateDir
 // runHarmonyStarWithRelogin 跑鸿蒙 Star，GitCode 会话过期时自动重登一次。
 //
 // 为什么必须在这里重登：
-//   GITCODE_ACCESS_TOKEN 是 exp - iat = 24h 的 JWT，每天定时跑必然过期。
-//   实测 2026-11-05 09:35 的定时任务四个账号全部
-//   `star 接口 HTTP 401: {"error_code":420,"error_code_name":"NOT_LOGIN_ERROR"}`。
+//
+//	GITCODE_ACCESS_TOKEN 是 exp - iat = 24h 的 JWT，每天定时跑必然过期。
+//	实测 2026-11-05 09:35 的定时任务四个账号全部
+//	`star 接口 HTTP 401: {"error_code":420,"error_code_name":"NOT_LOGIN_ERROR"}`。
 //
 // 为什么不能在 RunHarmonyStar 里重登：
-//   那个函数是从无锁分支调进来的，而 LoginGitCodeAuto 走的是
-//   config.GitCodeProfileDir()（进程级全局）。全局账号没设置时会写到
-//   错误账号的 profile 里（见 hwcloud-account-context-leak）。
-//   runDaily 是在 withAccount 内执行的，此时全局账号是对的，可以安全重登。
+//
+//	那个函数是从无锁分支调进来的，而 LoginGitCodeAuto 走的是
+//	config.GitCodeProfileDir()（进程级全局）。全局账号没设置时会写到
+//	错误账号的 profile 里（见 hwcloud-account-context-leak）。
+//	runDaily 是在 withAccount 内执行的，此时全局账号是对的，可以安全重登。
 //
 // 重登失败不阻塞其它任务 —— 只把失败信息带回去。
 func (s *Server) runHarmonyStarWithRelogin(sess *huawei.Session, stateDir string) (map[string]any, error) {
@@ -4477,39 +4484,39 @@ func (s *Server) runDaily() map[string]any {
 
 	// 旧版博客任务兼容流程已停用，保留源码便于恢复；当前 11 项目录不含博客。
 	/*
-	needBlog := false
-	if growState.OK {
-		for tag, t := range growState.Tasks {
-			if strings.Contains(strings.ToLower(tag), "blog") || strings.Contains(t.Title, "发布文章") {
-				if !t.Finished() {
-					needBlog = true
+		needBlog := false
+		if growState.OK {
+			for tag, t := range growState.Tasks {
+				if strings.Contains(strings.ToLower(tag), "blog") || strings.Contains(t.Title, "发布文章") {
+					if !t.Finished() {
+						needBlog = true
+					}
+					break
 				}
-				break
 			}
 		}
-	}
-	if needBlog {
-		svcLog("[daily] 步骤3/5 发文章（浏览器）…")
-		if raw, err := os.ReadFile(filepath.Join(config.DataDir(), "blog_post.md")); err != nil {
-			svcLog("[daily] 发文章缺少 blog_post.md")
-			steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": "缺少 data/blog_post.md"})
-		} else if title, content := parseBlogMarkdown(string(raw)); title == "" {
-			steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": "文章缺少 # 标题"})
-		} else if res, err := task.PublishBlog(task.BlogOptions{
-			Title:    title,
-			Summary:  summarize(content, 100),
-			Content:  content,
-			Headless: false,
-		}); err != nil {
-			svcLog("[daily] 发文章失败: %v", err)
-			steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": err.Error()})
+		if needBlog {
+			svcLog("[daily] 步骤3/5 发文章（浏览器）…")
+			if raw, err := os.ReadFile(filepath.Join(config.DataDir(), "blog_post.md")); err != nil {
+				svcLog("[daily] 发文章缺少 blog_post.md")
+				steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": "缺少 data/blog_post.md"})
+			} else if title, content := parseBlogMarkdown(string(raw)); title == "" {
+				steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": "文章缺少 # 标题"})
+			} else if res, err := task.PublishBlog(task.BlogOptions{
+				Title:    title,
+				Summary:  summarize(content, 100),
+				Content:  content,
+				Headless: false,
+			}); err != nil {
+				svcLog("[daily] 发文章失败: %v", err)
+				steps = append(steps, map[string]any{"name": "发文章", "ok": false, "msg": err.Error()})
+			} else {
+				svcLog("[daily] 发文章成功: %v", res["url"])
+				steps = append(steps, map[string]any{"name": "发文章", "ok": true, "msg": "已发布", "detail": res})
+			}
 		} else {
-			svcLog("[daily] 发文章成功: %v", res["url"])
-			steps = append(steps, map[string]any{"name": "发文章", "ok": true, "msg": "已发布", "detail": res})
+			svcLog("[daily] 新任务清单无发文章项，跳过")
 		}
-	} else {
-		svcLog("[daily] 新任务清单无发文章项，跳过")
-	}
 	*/
 
 	// 3/5. 每日浏览一个鸿蒙案例
@@ -4558,12 +4565,12 @@ func (s *Server) runDaily() map[string]any {
 		} else if need, _ := res["need_binding"].(bool); need {
 			svcLog("[daily] %s需要先绑定 GitCode", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo))
 			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": "需要先绑定 GitCode"})
-		} else if pending, _ := res["pending_check"].(bool); pending {
+		} else if pending := resultMapBool(res, "pending_sync", "pending_check"); pending {
 			// Star 已经真的点上了，只是华为云侧还没同步到。这不是失败，
 			// 但也还不能算成功 —— 重复点会变成取消 Star，所以留给下次跑。
 			msg, _ := res["msg"].(string)
 			svcLog("[daily] %s待同步: %s", huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), msg)
-			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "msg": msg, "detail": res})
+			steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMStarCaseRepo), "ok": false, "pending": true, "msg": msg, "detail": res})
 		} else {
 			// 失败时把核验细节打出来。
 			//
@@ -4616,7 +4623,7 @@ func (s *Server) runDaily() map[string]any {
 	return summarizeSteps("日常", steps)
 }
 
-// runWeekly 执行当前目录中的每周任务，并检查一次性 Grape 任务。
+// runWeekly 执行当前目录中的每周任务。
 func (s *Server) runWeekly() map[string]any {
 	steps := []map[string]any{}
 	wStart := time.Now()
@@ -4685,7 +4692,7 @@ func (s *Server) runWeekly() map[string]any {
 	issueStep:
 	*/
 
-	// 1/5. 每周给Agent开发实践中心代码仓提 Issue
+	// 1/4. 每周给Agent开发实践中心代码仓提 Issue
 	//
 	// 同样先查任务状态。GitCode 提 Issue 是公开动作，本周已达标就不必再发，
 	// 免得往仓库里刷重复内容。
@@ -4694,7 +4701,7 @@ func (s *Server) runWeekly() map[string]any {
 	// 页面加载时会自己换新 access_token，主动重登反而会触发网易易盾
 	// 「拖白球避障」验证码（很难自动过），拖慢甚至搞挂整个周常。
 	// 只有真正提交失败时才重登一次。
-	svcLog("[weekly] 步骤1/5 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
+	svcLog("[weekly] 步骤1/4 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagIssuePracticeRepo) {
 		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagIssuePracticeRepo))
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": true, "msg": "本周已完成，跳过"})
@@ -4730,12 +4737,12 @@ func (s *Server) runWeekly() map[string]any {
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagIssuePracticeRepo), "ok": false, "msg": err.Error()})
 	}
 
-	// 2/5. 每周Star一个Agent开发实践中心代码仓
+	// 2/4. 每周Star一个Agent开发实践中心代码仓
 	//
 	// 每次挑组织下第一个**还没 star 过**的仓库 —— 这样每周跑都会选到
 	// 一个新的，不会重复 star 同一个。判据只能靠打开仓库页读按钮文字
 	// （Star / Starred），接口侧拿不到已 star 状态，原因见 task.StarRepo 注释。
-	svcLog("[weekly] 步骤2/5 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagStarPracticeRepo))
+	svcLog("[weekly] 步骤2/4 %s：查询完成状态…", huawei.GrowTagTitle(huawei.TagStarPracticeRepo))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagStarPracticeRepo) {
 		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagStarPracticeRepo))
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": true, "msg": "本周已完成，跳过"})
@@ -4748,32 +4755,6 @@ func (s *Server) runWeekly() map[string]any {
 	} else {
 		svcLog("[weekly] %s未完成: %v", huawei.GrowTagTitle(huawei.TagStarPracticeRepo), res["result"])
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagStarPracticeRepo), "ok": false, "msg": fmt.Sprint(res["result"])})
-	}
-
-	// 3/5. Star开源项目Grape代码仓（一次性任务 +50）
-	//
-	// 2026-11-23 新增。Grape 是 GitHub 上的开源仓库，
-	// 任务判定看 GitHub Star 行为（与华为云账号绑定）。
-	// 已完成就跳过；没完成走 task.StarGrapeRepo。
-	svcLog("[weekly] 步骤3/5 %s（一次性）…", huawei.GrowTagTitle(huawei.TagGrapeOpenSource))
-	if st := loadGrowState(); st.OK && st.growDone(huawei.TagGrapeOpenSource) {
-		svcLog("[weekly] %s已完成，跳过", huawei.GrowTagTitle(huawei.TagGrapeOpenSource))
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": true, "msg": "已完成，跳过"})
-	} else if res, err := task.StarGrapeRepo(false); err != nil {
-		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), err)
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": false, "msg": err.Error()})
-	} else if ok, _ := res["ok"].(bool); ok {
-		svcLog("[weekly] %s成功: %v", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), res["repo"])
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": true, "msg": "已 Star " + fmt.Sprint(res["repo"]), "detail": res})
-	} else {
-		msg, _ := res["msg"].(string)
-		// 没绑 GitHub 时这一步只能人工（绑定 + 点 Star 都在 GitHub 侧）。
-		// 标 need_manual，避免周常把它算成失败而每周误报。
-		if needBind, _ := res["need_bind"].(bool); needBind {
-			res["need_manual"] = true
-		}
-		svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagGrapeOpenSource), msg)
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagGrapeOpenSource), "ok": false, "msg": msg, "detail": res})
 	}
 
 	/* 旧版开发者活动兼容流程：当前任务目录没有此项，保留源码但停用。
@@ -4837,12 +4818,12 @@ func (s *Server) runWeekly() map[string]any {
 
 	*/
 
-	// 4/5. 每周实践一次鸿蒙案例
+	// 3/4. 每周实践一次鸿蒙案例
 	//
 	// 2026-11-23 新增/改名：要求「打开案例详情页 → 云端实践 → 作业中心
 	// 完成项目创建和 git 仓代码拉取，最终成功编译打包」，且每周需不同案例。
 	// 这条比旧的「云端实践」更重，必须先查新站状态再跑。
-	svcLog("[weekly] 步骤4/5 %s…", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
+	svcLog("[weekly] 步骤3/4 %s…", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagHMWeeklyCase) {
 		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": true, "msg": "本周已完成，跳过"})
@@ -4866,7 +4847,7 @@ func (s *Server) runWeekly() map[string]any {
 	//
 	// 2026-12-03 新增：给AI云原生开发实践中心提Issue。
 	// 目标平台是 aidevbp.developer.huaweicloud.com。
-	svcLog("[weekly] 步骤5/5 %s…", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
+	svcLog("[weekly] 步骤4/4 %s…", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagAIDevWeeklyIssue) {
 		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue))
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagAIDevWeeklyIssue), "ok": true, "msg": "本周已完成，跳过"})
@@ -4918,10 +4899,14 @@ func (s *Server) weeklyMissionDone(kw string) bool {
 // 周常会每周固定报「失败」并推 task_fail —— 用户看到的是红叉，
 // 但实际该做的自动化步骤全做完了，属于误报。
 func summarizeSteps(label string, steps []map[string]any) map[string]any {
-	okN, failN, manualN := 0, 0, 0
+	okN, failN, manualN, pendingN := 0, 0, 0, 0
 	for _, st := range steps {
 		if b, _ := st["ok"].(bool); b {
 			okN++
+			continue
+		}
+		if pending, _ := st["pending"].(bool); pending {
+			pendingN++
 			continue
 		}
 		if m, _ := st["manual"].(bool); m || needsManual(st) {
@@ -4934,15 +4919,19 @@ func summarizeSteps(label string, steps []map[string]any) map[string]any {
 	if manualN > 0 {
 		msg += fmt.Sprintf("，待人工 %d", manualN)
 	}
+	if pendingN > 0 {
+		msg += fmt.Sprintf("，待同步 %d", pendingN)
+	}
 	if failN > 0 {
 		msg += fmt.Sprintf("，失败 %d", failN)
 	}
 	return map[string]any{
-		"ok":     failN == 0,
-		"label":  label,
-		"msg":    msg,
-		"manual": manualN > 0,
-		"steps":  steps,
+		"ok":      failN == 0 && pendingN == 0,
+		"pending": pendingN > 0,
+		"label":   label,
+		"msg":     msg,
+		"manual":  manualN > 0,
+		"steps":   steps,
 	}
 }
 
@@ -4962,9 +4951,10 @@ func needsManual(st map[string]any) bool {
 // handleGitCodeCreds 设置账号的 GitCode 账密。
 //
 // 为什么存账密而不是只存 token：
-//   GitCode 的 access token 会被服务端不定期作废（cookie 里 expires
-//   写着 2027 年，实际已经 401）。只存 token 的话失效就得人工重登；
-//   存账密才能在失效时自动重登，提 Issue 这种周常任务才不会断。
+//
+//	GitCode 的 access token 会被服务端不定期作废（cookie 里 expires
+//	写着 2027 年，实际已经 401）。只存 token 的话失效就得人工重登；
+//	存账密才能在失效时自动重登，提 Issue 这种周常任务才不会断。
 func (s *Server) handleGitCodeCreds(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)

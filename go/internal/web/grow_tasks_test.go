@@ -3,7 +3,9 @@ package web
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
+	"hwcloud/internal/account"
 	"hwcloud/internal/huawei"
 )
 
@@ -159,6 +161,144 @@ func TestBatchMustDoHasNoBlog(t *testing.T) {
 	}
 	if len(batchMustDo["weekly"]) != len(huawei.GrowTags["weekly"]) {
 		t.Fatalf("batchMustDo weekly %d != GrowTags weekly %d", len(batchMustDo["weekly"]), len(huawei.GrowTags["weekly"]))
+	}
+}
+
+func TestPanelTaskTagsSeparateOneTimeGrapeFromWeekly(t *testing.T) {
+	weekly := panelTaskTags("weekly")
+	if len(weekly) != 4 {
+		t.Fatalf("weekly follow-up should include 4 tasks, got %d: %v", len(weekly), weekly)
+	}
+	for _, tag := range weekly {
+		if tag == huawei.TagGrapeOpenSource {
+			t.Fatal("Grape must not block weekly follow-up")
+		}
+	}
+	grape := panelTaskTags("grape")
+	if len(grape) != 1 || grape[0] != huawei.TagGrapeOpenSource {
+		t.Fatalf("one-time Grape follow-up tags = %v", grape)
+	}
+	if !producesPointsTask("grape") {
+		t.Fatal("Grape should use the task points and email follow-up flow")
+	}
+}
+
+func TestGrapeNeedsManualActionStartsAsPending(t *testing.T) {
+	result := grapeJobResult(map[string]any{
+		"ok": false, "need_bind": true, "msg": "请先绑定 GitHub",
+	}, nil)
+	if !resultPending(result) {
+		t.Fatal("Grape manual action should enter task status review")
+	}
+	steps, ok := mapSlice(result["steps"])
+	if !ok || len(steps) != 1 {
+		t.Fatalf("expected one Grape task step, got %#v", result["steps"])
+	}
+	if manual, _ := steps[0]["manual"].(bool); !manual {
+		t.Fatal("GitHub binding requirement should be represented as manual work")
+	}
+}
+
+func TestRemoveGrapeFromLegacyWeeklyFollowupResult(t *testing.T) {
+	title := huawei.GrowTagTitle(huawei.TagGrapeOpenSource)
+	result := removePanelResultStep(map[string]any{
+		"steps": []map[string]any{{"name": title}, {"name": "weekly task"}},
+		"accounts": []map[string]any{{
+			"steps": []map[string]any{{"name": title}, {"name": "weekly task"}},
+		}},
+	}, title)
+	steps, _ := mapSlice(result["steps"])
+	if len(steps) != 1 || steps[0]["name"] != "weekly task" {
+		t.Fatalf("Grape should be removed from legacy weekly steps: %#v", steps)
+	}
+	accounts, _ := mapSlice(result["accounts"])
+	accountSteps, _ := mapSlice(accounts[0]["steps"])
+	if len(accountSteps) != 1 || accountSteps[0]["name"] != "weekly task" {
+		t.Fatalf("Grape should be removed from legacy batch weekly steps: %#v", accountSteps)
+	}
+}
+
+func TestPanelTaskStatusPollingSkipsCompletedTagsAndAccounts(t *testing.T) {
+	accounts := map[string][]string{
+		"done-account":    {"done-a", "done-b"},
+		"partial-account": {"done-a", "pending-b"},
+		"unknown-account": {"unknown-a"},
+	}
+	latest := map[string]map[string]panelTaskSnapshot{
+		"done-account": {
+			"done-a": {StatusKnown: true, Done: true},
+			"done-b": {StatusKnown: true, Done: true},
+		},
+		"partial-account": {
+			"done-a":    {StatusKnown: true, Done: true},
+			"pending-b": {StatusKnown: true, Done: false},
+		},
+		"unknown-account": {
+			"unknown-a": {StatusKnown: false},
+		},
+	}
+	active := panelTaskTagsNeedingStatus(accounts, latest)
+	if _, exists := active["done-account"]; exists {
+		t.Fatalf("fully completed account should not be queried: %v", active["done-account"])
+	}
+	if got := active["partial-account"]; len(got) != 1 || got[0] != "pending-b" {
+		t.Fatalf("partial account should query only unfinished tags, got %v", got)
+	}
+	if got := active["unknown-account"]; len(got) != 1 || got[0] != "unknown-a" {
+		t.Fatalf("unknown task status should remain queryable, got %v", got)
+	}
+}
+
+func TestPanelFollowupFinalUsesAccumulatedStatusAfterLastPollError(t *testing.T) {
+	tag := huawei.TagDailyLogin
+	title := huawei.GrowTagTitle(tag)
+	finishedAt := time.Now().Add(-time.Minute)
+	item := panelFollowupJob{
+		ID: "job-1", Account: "account-1", Label: "日常",
+		Started: finishedAt.Add(-time.Minute), Elapsed: time.Minute,
+		TaskTags: map[string][]string{"account-1": {tag}},
+		BaseResult: map[string]any{
+			"ok": false, "pending": true,
+			"steps": []map[string]any{{"name": title, "ok": false, "pending": true}},
+		},
+	}
+	group := &panelFollowupGroup{
+		Accounts: item.TaskTags,
+		LatestTasks: map[string]map[string]panelTaskSnapshot{
+			"account-1": {
+				tag: {Title: title, Done: true, StatusKnown: true, RewardPoints: 10, PointsKnown: true, At: time.Now()},
+			},
+		},
+	}
+	lastPoll := panelTaskPollResult{TaskErrors: map[string]string{"account-1": "临时查询失败"}}
+	cumulative := panelPollWithLatestTasks(group, lastPoll)
+	if !panelTagsComplete(group.Accounts, group.LatestTasks) {
+		t.Fatal("previously confirmed completion should remain complete")
+	}
+	if unresolved := unresolvedPanelTags(item.TaskTags, cumulative); len(unresolved) != 0 {
+		t.Fatalf("completed task unexpectedly unresolved: %v", unresolved)
+	}
+	resolved := resolvePanelFollowupResult(item, cumulative)
+	if ok, _ := resolved["ok"].(bool); !ok {
+		t.Fatalf("final result should retain confirmed completion: %#v", resolved)
+	}
+	reports := panelFinalTaskReports(&Server{store: &account.Store{}}, item, group, cumulative)
+	if len(reports) != 1 || reports[0].Status != "已完成（最近成功查询）" {
+		t.Fatalf("final task report disagrees with accumulated state: %#v", reports)
+	}
+}
+
+func TestMergePanelPollDoesNotDowngradeConfirmedCompletion(t *testing.T) {
+	group := &panelFollowupGroup{
+		LatestTasks: map[string]map[string]panelTaskSnapshot{
+			"account-1": {"tag": {Done: true, StatusKnown: true, At: time.Now().Add(-time.Minute)}},
+		},
+	}
+	mergePanelPollIntoGroup(group, panelTaskPollResult{Tasks: map[string]map[string]panelTaskSnapshot{
+		"account-1": {"tag": {Done: false, StatusKnown: true, At: time.Now()}},
+	}})
+	if task := group.LatestTasks["account-1"]["tag"]; !task.StatusKnown || !task.Done {
+		t.Fatalf("confirmed completion was downgraded: %+v", task)
 	}
 }
 
