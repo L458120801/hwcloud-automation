@@ -93,6 +93,20 @@ func (st growTaskState) growDone(tag string) bool {
 	return ok && t.Finished()
 }
 
+func cloudPracticeStep(out map[string]any, err error) map[string]any {
+	name := huawei.GrowTagTitle(huawei.TagHMWeeklyCase)
+	if err != nil {
+		return map[string]any{"name": name, "ok": false, "msg": err.Error()}
+	}
+	ok, _ := out["ok"].(bool)
+	pending, _ := out["pending_sync"].(bool)
+	msg, _ := out["msg"].(string)
+	return map[string]any{
+		"name": name, "ok": ok && !pending, "pending": pending,
+		"msg": msg, "detail": out,
+	}
+}
+
 // growSign 在新站签到（幂等：已签直接返回）。
 func (s *Server) growSign() (map[string]any, error) {
 	sess, err := huawei.NewGrowSession()

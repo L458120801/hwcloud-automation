@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -180,6 +181,43 @@ func TestPanelTaskTagsSeparateOneTimeGrapeFromWeekly(t *testing.T) {
 	}
 	if !producesPointsTask("grape") {
 		t.Fatal("Grape should use the task points and email follow-up flow")
+	}
+}
+
+func TestCloudPracticeStepMapsConfirmedPendingAndFailedResults(t *testing.T) {
+	title := huawei.GrowTagTitle(huawei.TagHMWeeklyCase)
+	for _, test := range []struct {
+		name        string
+		out         map[string]any
+		err         error
+		wantOK      bool
+		wantPending bool
+	}{
+		{name: "confirmed", out: map[string]any{"ok": true, "msg": "+100"}, wantOK: true},
+		{name: "pending sync", out: map[string]any{"ok": false, "pending_sync": true, "msg": "等待同步"}, wantPending: true},
+		{name: "failed", err: errors.New("DevSpace unavailable")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			step := cloudPracticeStep(test.out, test.err)
+			if step["name"] != title {
+				t.Fatalf("step name = %v, want %q", step["name"], title)
+			}
+			if ok, _ := step["ok"].(bool); ok != test.wantOK {
+				t.Fatalf("step ok = %v, want %v", ok, test.wantOK)
+			}
+			if pending, _ := step["pending"].(bool); pending != test.wantPending {
+				t.Fatalf("step pending = %v, want %v", pending, test.wantPending)
+			}
+			if test.wantPending {
+				result := summarizeSteps("周常", []map[string]any{step})
+				if ok, _ := result["ok"].(bool); ok {
+					t.Fatal("pending practice step must not be summarized as complete")
+				}
+				if pending, _ := result["pending"].(bool); !pending {
+					t.Fatal("pending practice step should enter panel follow-up")
+				}
+			}
+		})
 	}
 }
 

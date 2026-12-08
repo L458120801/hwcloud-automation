@@ -1409,26 +1409,8 @@ func (s *Server) startJob(id, name string) (*jobState, error) {
 				case "grape":
 					return runGrapeTask()
 				case "cloud-practice":
-					// 鸿蒙「云端实践」(+100/周)。开浏览器 → 授权临时凭据 →
-					// 等 DevSpace 容器就绪 → 平台侧自己上报。
-					// 耗时 1~6 分钟，所以必须走异步 job。
 					out, err := task.RunCloudPractice(false)
-					if err != nil {
-						return map[string]any{
-							"label": taskLabel(name),
-							"ok":    false,
-							"msg":   err.Error(),
-							"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": err.Error()}},
-						}
-					}
-					ok, _ := out["ok"].(bool)
-					msg, _ := out["msg"].(string)
-					return map[string]any{
-						"label": taskLabel(name),
-						"ok":    ok,
-						"msg":   msg,
-						"steps": []map[string]any{{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": ok, "msg": msg, "detail": out}},
-					}
+					return summarizeSteps(taskLabel(name), []map[string]any{cloudPracticeStep(out, err)})
 				case "gallery-publish":
 					// 在开发者作品展览馆中发布作品（每月 +200）。全流程走 AI DevSpace 对话，
 					// 包含 AI 生成项目（10~30 分钟）+ GitCode 授权 + 发布。
@@ -4818,29 +4800,23 @@ func (s *Server) runWeekly() map[string]any {
 
 	*/
 
-	// 3/4. 每周实践一次鸿蒙案例
-	//
-	// 2026-11-23 新增/改名：要求「打开案例详情页 → 云端实践 → 作业中心
-	// 完成项目创建和 git 仓代码拉取，最终成功编译打包」，且每周需不同案例。
-	// 这条比旧的「云端实践」更重，必须先查新站状态再跑。
+	// 3/4. 每周实践一次鸿蒙案例。完成状态以成长中心 task_tag 为准。
 	svcLog("[weekly] 步骤3/4 %s…", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
 	if st := loadGrowState(); st.OK && st.growDone(huawei.TagHMWeeklyCase) {
 		svcLog("[weekly] %s本周已完成，跳过", huawei.GrowTagTitle(huawei.TagHMWeeklyCase))
 		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": true, "msg": "本周已完成，跳过"})
-	} else if res, err := task.RunCloudPractice(false); err != nil {
-		svcLog("[weekly] %s失败: %v", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), err)
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": err.Error()})
-	} else if ok, _ := res["ok"].(bool); ok {
-		msg, _ := res["msg"].(string)
-		if msg == "" {
-			msg = "环境已就绪"
-		}
-		svcLog("[weekly] %s完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": true, "msg": msg, "detail": res})
 	} else {
-		msg, _ := res["msg"].(string)
-		svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
-		steps = append(steps, map[string]any{"name": huawei.GrowTagTitle(huawei.TagHMWeeklyCase), "ok": false, "msg": msg, "detail": res})
+		out, err := task.RunCloudPractice(false)
+		step := cloudPracticeStep(out, err)
+		msg, _ := step["msg"].(string)
+		if ok, _ := step["ok"].(bool); ok {
+			svcLog("[weekly] %s完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
+		} else if pending, _ := step["pending"].(bool); pending {
+			svcLog("[weekly] %s等待成长中心同步: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
+		} else {
+			svcLog("[weekly] %s未完成: %s", huawei.GrowTagTitle(huawei.TagHMWeeklyCase), msg)
+		}
+		steps = append(steps, step)
 	}
 
 	// 给AI云原生开发实践中心提 Issue（每周 +60）。

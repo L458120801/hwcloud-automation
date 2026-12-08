@@ -8,39 +8,46 @@ import (
 	"github.com/playwright-community/playwright-go"
 
 	"hwcloud/internal/browser"
+	"hwcloud/internal/huawei"
 )
 
-// 鸿蒙实践中心的「云端实践」(+100，每周)。
-//
-// 为什么纯协议走不通：
-//   evaluator 是 external_report，`submit` 接口直接 403
-//   `browser_submit_not_allowed` —— 上报由 DevSpace 环境内部完成，
-//   不对外暴露提交口。
-//
-// 完整链路（全部在浏览器里完成）：
-//  1. 打开 devstation 的 harmony-practice-center 页，让它走
-//     index/islogin?ticket=ST-... 完成 DevSpace 侧登录
-//  2. 点「临时凭据自动配置」弹窗的「同意」—— 不点会一直卡在这个弹窗，
-//     永远进不了环境
-//  3. 环境创建/启动（容器 devenv），等「环境准备中」消失
-//  4. 环境就绪后 floor-practice-center 会加载，上报由平台侧自己发
-//
-// 关于内测资格：
-//   案例详情页的「云端实践」按钮会先查 beta-harmony-practice-application，
-//   但那个接口在 devstation-svc.connect 域，用 Go 发要过 WAF + CSRF，
-//   实测拿不到登录态（403 not login）。好在这不影响主流程 ——
-//   直接打开 DevSpace 页面本身就会走完整登录并创建环境。
-//   申请状态只是给人看的信息，不是执行前提。
-//
-// 注意：这个函数会真的创建/启动一个 DevSpace 容器环境，消耗核时。
-// 调用前应先确认任务未完成。
-
+// 鸿蒙实践中心「云端实践」(+100/周)。平台通过 DevSpace 内部上报，不能直接调用 submit。
+// evaluator 使用 external_report，直接请求 submit 会收到 403 browser_submit_not_allowed；
+// 必须在 DevSpace 里完成平台要求的操作，随后由平台自己上报成长中心。
 const (
-	devSpacePageURL = "https://devstation.developer.huaweicloud.com/ai-devspace/beta/harmony-practice-center"
+	// 旧版 /ai-devspace/beta/harmony-practice-center 入口已失效，会提示「未找到 AI 开发者空间模板」。
+	// 新版官方版本选择页能生成当前有效的 DevSpace 参数，优先从这里选择「体验版」进入。
+	// 体验版启动较快且不消耗核时；下面的固定链接仅是页面结构变化时的兜底，参数可能随平台更新。
+	harmonyVersionSelectURL    = "https://harmonybp.developer.huaweicloud.com/cloud/version-select?repo_name=HarmonyOS-APPTMPL-Takeaway&repo_url=https%3A%2F%2Fgitcode.com%2Fharmony-practice-center%2FHarmonyOS-APPTMPL-Takeaway"
+	devSpaceExperienceFallback = "https://devstation.developer.huaweicloud.com/aidevspace?dc=fI-_SjNBFEdfZbn1Lkzy5d83rVUeQCwkxZ3ZG3dk584wM7ugy4JgpZVoZWNto1ZiCiEv40p8C0kewPIHPzjndMBoCSR83zwMn1fZz2a7u38cXp92H-9fm5dhe52dkDpeQg66iclZc4nJOI4gO0BTUhs9atovXSEz1SChpJZq5ylADqWzaHhZgoTpQqsRrcf_9HQy0Qv1fz4bkZqLsZ4IMZ9NIYcaG9YVyNMOvAsJ5GghhOhXOTBReeR4bYIFucY6Ug4xkY-Hc43qQB7u3obb5z8rnLXIe51zpwritrDIeEYha3xWYbCOLwofUCejqdDEiQL0q77vfwMAAP__&dc_sign=7e4ad04ecf1b8e334b2ecd0b45046913a9b8b48ceac5690b0d19313e98043717"
 )
 
-// RunCloudPractice 完成「云端实践」：打开 DevSpace → 授权 → 等环境就绪。
+// 完成状态只认成长中心个人任务的 task_tag；页面文案和项目状态不能代替平台记账结果。
+// 必须读 PersonalTasks：Tasks() 还会按公共任务目录过滤，可能漏掉成长中心内部任务。
+func growWeeklyCloudPracticeDone() bool {
+	session, err := huawei.NewGrowSession()
+	if err != nil {
+		return false
+	}
+	tasks, err := session.PersonalTasks()
+	if err != nil {
+		return false
+	}
+	for _, item := range tasks {
+		if item.TaskTag == huawei.TagHMWeeklyCase && item.Finished() {
+			return true
+		}
+	}
+	return false
+}
+
+// RunCloudPractice 通过新版版本选择页启动体验版 DevSpace，并以成长中心 task_tag 确认完成。
+// Web 的单项和周常入口传 headless=false；VPS 服务配置的 DISPLAY 指向 VNC 会话，
+// 因此启动的 Chromium 保持可见，便于观察页面实际走到哪一步。
 func RunCloudPractice(headless bool) (map[string]any, error) {
+	if err := browser.EnsureDriver(); err != nil {
+		return nil, err
+	}
 	pw, err := playwright.Run()
 	if err != nil {
 		return nil, err
@@ -59,38 +66,58 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 		return nil, err
 	}
 
-	if _, err := page.Goto(devSpacePageURL, playwright.PageGotoOptions{
+	// 先走官方版本选择页，点击「体验版」和「立即进入」，让站点生成当前的登录与环境参数。
+	enteredDevSpace := false
+	if _, err := page.Goto(harmonyVersionSelectURL, playwright.PageGotoOptions{
 		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-		Timeout:   playwright.Float(90000),
-	}); err != nil {
-		return nil, fmt.Errorf("打开 DevSpace 失败: %v", err)
+		Timeout:   playwright.Float(60000),
+	}); err == nil {
+		page.WaitForTimeout(3000)
+		experienceCard := page.Locator(`.ver-card:has-text("体验版")`).First()
+		if count, _ := experienceCard.Count(); count > 0 {
+			_ = experienceCard.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(6000)})
+			page.WaitForTimeout(500)
+			enterButton := page.Locator(`button:has-text("立即进入")`).First()
+			if count, _ := enterButton.Count(); count > 0 {
+				_ = enterButton.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(6000)})
+				for i := 0; i < 15; i++ {
+					page.WaitForTimeout(1000)
+					if strings.Contains(page.URL(), "devstation.developer.huaweicloud.com") {
+						enteredDevSpace = true
+						break
+					}
+				}
+			}
+		}
 	}
-	page.WaitForTimeout(16000)
+	// 页面结构变动或自动点击未能跳转时，使用参考项目记录的体验版链接兜底。
+	if !enteredDevSpace {
+		if _, err := page.Goto(devSpaceExperienceFallback, playwright.PageGotoOptions{
+			WaitUntil: playwright.WaitUntilStateDomcontentloaded,
+			Timeout:   playwright.Float(90000),
+		}); err != nil {
+			return nil, fmt.Errorf("打开 DevSpace 失败: %v", err)
+		}
+	}
+	page.WaitForTimeout(10000)
 
-	// 点「同意」授权临时凭据。
-	//
-	// 这个弹窗是进入环境的必经步骤：不点，页面就一直停在
-	// 「是否同意将您的临时访问凭据(AK/SK) 同步至 AI 开发者空间环境」，
-	// 环境根本不会开始创建。
+	// 「临时凭据自动配置」的同意弹窗是环境启动前提；不授权时页面会一直停在这里。
 	agreed := false
 	for _, label := range []string{"同意", "同意并继续"} {
-		for _, sel := range []string{
+		for _, selector := range []string{
 			`button:has-text("%s")`,
 			`.el-button:has-text("%s")`,
 			`[class*="dialog"] button:has-text("%s")`,
 			`[class*="modal"] button:has-text("%s")`,
 		} {
-			loc := page.Locator(fmt.Sprintf(sel, label))
-			n, _ := loc.Count()
-			if n == 0 {
+			button := page.Locator(fmt.Sprintf(selector, label)).First()
+			if count, _ := button.Count(); count == 0 {
 				continue
 			}
-			if vis, _ := loc.First().IsVisible(); !vis {
+			if visible, _ := button.IsVisible(); !visible {
 				continue
 			}
-			if err := loc.First().Click(playwright.LocatorClickOptions{
-				Timeout: playwright.Float(6000),
-			}); err == nil {
+			if err := button.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(6000)}); err == nil {
 				agreed = true
 				break
 			}
@@ -100,39 +127,52 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 		}
 	}
 
-	// 等环境就绪。
-	// 判据：「环境准备中」消失，且出现「剩余核时」或「当前环境运行中」。
-	//
-	// 2026-11-23 实测（周常真实失败原因）：
-	//   环境其实在正常创建，但 DevSpace 弹出了「版本有更新，建议升级」对话框，
-	//   正文是「环境准备中，请勿关闭窗口...」+ 升级弹窗的「确认/取消」。
-	//   这个弹窗不处理会一直盖住页面，等待循环只能看到「环境准备中」，
-	//   最后误报成「环境 12 分钟未就绪」。
-	//   所以每轮先尝试关掉「取消」/「稍后」/「关闭」，再判断状态。
+	// 工作区由容器和 iframe 异步加载。等「新建项目/项目管理/进入开发环境」等工作区标志，
+	// 不能只凭容器顶栏或「环境准备中」文字判断就绪。最长等待 5 分钟。
+	// 环境启动过程中可能盖有版本更新弹窗，安全地关闭「取消/稍后」类选项后再继续判定；
+	// 模板错误和 SSO 登录跳转要立即记录，避免把明确故障误报为普通超时。
 	ready := false
-	deadline := time.Now().Add(12 * time.Minute)
+	deadline := time.Now().Add(5 * time.Minute)
 	lastText := ""
 	dismissedUpgrade := false
+	loginRedirected := false
+	templateError := ""
+	growCredited := false
 	for time.Now().Before(deadline) {
-		page.WaitForTimeout(6000)
-		// 处理升级弹窗：点「取消」比点「确认」安全（不在任务里触发版本升级）。
+		page.WaitForTimeout(4000)
+		if isHuaweiLoginURL(page.URL()) {
+			loginRedirected = true
+			break
+		}
+		if !agreed {
+			for _, label := range []string{"同意", "同意并继续"} {
+				button := page.Locator(fmt.Sprintf(`button:has-text("%s")`, label)).First()
+				if visible, _ := button.IsVisible(); !visible {
+					continue
+				}
+				if err := button.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(4000)}); err == nil {
+					agreed = true
+					time.Sleep(2 * time.Second)
+					break
+				}
+			}
+		}
 		if !dismissedUpgrade {
 			for _, label := range []string{"取消", "稍后", "以后再说", "关闭"} {
-				for _, sel := range []string{
+				for _, selector := range []string{
 					`[class*="dialog"] button:has-text("%s")`,
 					`[class*="modal"] button:has-text("%s")`,
-					`button:has-text("%s")`,
 				} {
-					loc := page.Locator(fmt.Sprintf(sel, label))
-					if n, _ := loc.Count(); n == 0 {
+					button := page.Locator(fmt.Sprintf(selector, label)).First()
+					if visible, _ := button.IsVisible(); !visible {
 						continue
 					}
-					if vis, _ := loc.First().IsVisible(); !vis {
+					if body, _ := page.Locator("body").InnerText(); strings.Contains(body, "新建项目") {
 						continue
 					}
-					if err := loc.First().Click(playwright.LocatorClickOptions{Timeout: playwright.Float(4000)}); err == nil {
+					if err := button.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(4000)}); err == nil {
 						dismissedUpgrade = true
-						time.Sleep(2 * time.Second)
+						time.Sleep(1500 * time.Millisecond)
 						break
 					}
 				}
@@ -141,134 +181,121 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 				}
 			}
 		}
-		b, err := page.Locator("body").InnerText()
-		if err != nil {
-			continue
+
+		allText := ""
+		workspaceFrameReady := false
+		for _, frame := range page.Frames() {
+			text, err := frame.Locator("body").InnerText()
+			if err != nil || strings.TrimSpace(text) == "" {
+				continue
+			}
+			allText += "\n" + text
+			if strings.Contains(text, "新建项目") || strings.Contains(text, "项目管理") ||
+				strings.Contains(text, "进入开发环境") || strings.Contains(text, "CodeArts CLI") {
+				workspaceFrameReady = true
+			}
 		}
-		lastText = b
-		if strings.Contains(b, "环境准备中") {
-			continue
+		lastText = allText
+		if strings.Contains(allText, "未找到AI开发者空间模板") || strings.Contains(allText, "模板不存在") || strings.Contains(allText, "连接错误") {
+			templateError = "DevSpace 模板连接错误：" + clipRunes(strings.ReplaceAll(allText, "\n", " "), 100)
+			break
 		}
-		if strings.Contains(b, "剩余核时") || strings.Contains(b, "当前环境运行中") {
+		if growWeeklyCloudPracticeDone() {
+			ready = true
+			growCredited = true
+			break
+		}
+		if workspaceFrameReady {
 			ready = true
 			break
 		}
-	}
-
-	// 环境就绪后再停一会儿，让 floor-practice-center 加载并触发上报
-	if ready {
-		page.WaitForTimeout(20000)
-	}
-
-	// 2026-12-04 优化：环境就绪后，等待项目编译完成
-	// 2026-12-04 优化升级：
-	//   - 增强关键词检测（更全面的中英文关键词）
-	//   - 不区分大小写检测
-	//   - 延长等待时间：10分钟 → 15分钟
-	//   - 添加元素状态检测（备用）
-	projectComplete := false
-	if ready {
-		// 等待最多15分钟，检查项目是否编译完成
-		compileDeadline := time.Now().Add(15 * time.Minute)
-		for time.Now().Before(compileDeadline) {
-			page.WaitForTimeout(10000) // 每10秒检查一次
-
-			bodyText, err := page.Locator("body").InnerText()
-			if err != nil {
-				continue
-			}
-
-			// 转小写用于不区分大小写的匹配
-			bodyTextLower := strings.ToLower(bodyText)
-
-			// 增强的关键词列表（中英文全覆盖）
-			successKeywords := []string{
-				// 中文
-				"编译成功", "编译完成", "编译完毕",
-				"构建成功", "构建完成", "构建完毕",
-				"任务完成", "任务已完成", "任务成功",
-				"实践完成", "实践成功", "实践已完成",
-				"已完成", "完成了", "全部完成",
-
-				// 英文（小写，用于不区分大小写匹配）
-				"build success", "build complete", "build finished",
-				"compile success", "compilation success",
-				"task complete", "task finished", "task success",
-				"practice complete", "practice finished",
-				"success", "complete", "finished",
-			}
-
-			// 检查关键词（不区分大小写）
-			hasSuccess := false
-			for _, kw := range successKeywords {
-				kwLower := strings.ToLower(kw)
-				if strings.Contains(bodyTextLower, kwLower) {
-					hasSuccess = true
-					projectComplete = true
-					break
-				}
-			}
-
-			if hasSuccess {
-				break
-			}
-
-			// 如果文本检测未成功，尝试元素状态检测
-			if !projectComplete {
-				statusResult, err := page.Evaluate(`() => {
-					// 检查成功图标/样式
-					const successSelectors = [
-						'.success', '.complete', '.finished',
-						'[class*="success"]', '[class*="complete"]',
-						'.icon-success', '.icon-check', '.status-success'
-					];
-					for (const sel of successSelectors) {
-						const el = document.querySelector(sel);
-						if (el && el.offsetParent !== null) {
-							return true;
-						}
-					}
-
-					// 检查进度条是否100%
-					const progress = document.querySelector('progress, [role="progressbar"]');
-					if (progress) {
-						const value = parseFloat(progress.value || progress.getAttribute('aria-valuenow') || 0);
-						const max = parseFloat(progress.max || progress.getAttribute('aria-valuemax') || 100);
-						if (value >= max * 0.99) {
-							return true;
-						}
-					}
-
-					return false;
-				}`)
-
-				if err == nil {
-					if complete, ok := statusResult.(bool); ok && complete {
-						projectComplete = true
-						break
-					}
-				}
-			}
-
-			// 检查是否有错误
-			if strings.Contains(bodyTextLower, "编译失败") ||
-				strings.Contains(bodyTextLower, "构建失败") ||
-				strings.Contains(bodyTextLower, "build failed") ||
-				strings.Contains(bodyTextLower, "compile failed") {
-				break
-			}
+		if strings.Contains(allText, "环境准备中") || strings.Contains(allText, "环境启动中") || strings.Contains(allText, "正在准备") {
+			continue
+		}
+		if strings.Contains(allText, "剩余时长") || strings.Contains(allText, "剩余核时") || strings.Contains(allText, "当前环境运行中") {
+			continue
 		}
 	}
 
-	msg := "环境未在 12 分钟内就绪（DevSpace 侧较慢，可稍后重试）"
-	if ready && projectComplete {
-		msg = "环境已就绪，项目编译完成"
-	} else if ready && !projectComplete {
-		msg = "环境已就绪，但项目未在10分钟内完成编译（可能仍在进行中，请稍后在成长中心确认）"
+	// 关键触发：工作区内预填了鸿蒙案例，点击「创建」提交项目后由平台在 DevSpace 内自动上报。
+	// 2026-12 参考流程实测通常约 10 秒出现积分；这里最长轮询 60 秒，并以个人任务 tag 核验。
+	createdProject := false
+	enteredIDE := false
+	if ready && !growCredited {
+		for _, frame := range page.Frames() {
+			text, _ := frame.Locator("body").InnerText()
+			if !strings.Contains(text, "新建项目") {
+				continue
+			}
+			for _, label := range []string{"创建", "立即创建", "确定", "提交"} {
+				button := frame.Locator(fmt.Sprintf(`button:has-text("%s")`, label)).Last()
+				if count, _ := button.Count(); count == 0 {
+					continue
+				}
+				_ = button.ScrollIntoViewIfNeeded()
+				page.WaitForTimeout(300)
+				if err := button.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(6000)}); err == nil {
+					createdProject = true
+					fmt.Printf("[cloud-practice] 已在工作区点击「%s」创建实践项目\n", label)
+					break
+				}
+			}
+			if createdProject {
+				break
+			}
+		}
+
+		// 有些页面还会出现「进入开发环境」；顺带点击可继续触发 CodeArts CLI 侧上报。
+		checkDeadline := time.Now().Add(60 * time.Second)
+		for time.Now().Before(checkDeadline) {
+			page.WaitForTimeout(5000)
+			if growWeeklyCloudPracticeDone() {
+				growCredited = true
+				break
+			}
+			if enteredIDE {
+				continue
+			}
+			for _, frame := range page.Frames() {
+				button := frame.Locator(`button:has-text("进入开发环境"), a:has-text("进入开发环境")`).First()
+				if count, _ := button.Count(); count == 0 {
+					continue
+				}
+				if visible, _ := button.IsVisible(); !visible {
+					continue
+				}
+				if err := button.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(6000)}); err == nil {
+					enteredIDE = true
+					fmt.Println("[cloud-practice] 已点击「进入开发环境」")
+					break
+				}
+			}
+		}
+
+		// 若 60 秒内未同步，访问成长中心触发状态刷新后再查一次；仍未完成时返回 pending_sync，
+		// 交由面板已有的延迟复核队列继续查询，不要因此重复创建项目。
+		if !growCredited {
+			_ = VisitGrowCenterToRefresh(page)
+			page.WaitForTimeout(5000)
+			growCredited = growWeeklyCloudPracticeDone()
+		}
 	}
 
-	// 访问成长中心触发状态刷新（仅在任务完成时）
-	if ready && projectComplete {
+	projectComplete := growCredited
+	msg := "环境未在 5 分钟内就绪（DevSpace 侧较慢，可稍后重试）"
+	if templateError != "" {
+		msg = templateError
+	} else if loginRedirected {
+		msg = "DevSpace 跳转到了登录页（SSO 会话未同步，可先保活或重登后重试）"
+	} else if ready && projectComplete {
+		msg = "DevSpace 体验环境已创建项目并完成核验 (+100)"
+	} else if ready && (createdProject || enteredIDE) {
+		msg = "已在 DevSpace 创建项目并进入开发环境，等待华为云异步同步积分"
+	} else if ready {
+		msg = "DevSpace 环境已就绪，但未检测到新建项目按钮或同步延迟（可稍后重试）"
+	}
+
+	if ready {
 		fmt.Println("[cloud-practice] 访问华为云成长中心触发状态刷新")
 		if err := VisitGrowCenterToRefresh(page); err != nil {
 			fmt.Printf("[cloud-practice] 警告：状态刷新失败: %v\n", err)
@@ -279,10 +306,14 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 
 	out := map[string]any{
 		"ok":                ready && projectComplete,
+		"pending_sync":      ready && !projectComplete && (createdProject || enteredIDE),
 		"agreed":            agreed,
 		"env_ready":         ready,
+		"created_project":   createdProject,
+		"entered_ide":       enteredIDE,
 		"project_complete":  projectComplete,
 		"dismissed_upgrade": dismissedUpgrade,
+		"final_url":         page.URL(),
 		"msg":               msg,
 	}
 	if !ready && lastText != "" {
@@ -291,11 +322,18 @@ func RunCloudPractice(headless bool) (map[string]any, error) {
 	return out, nil
 }
 
-// clipRunes 按 rune 截断，避免中文被截成半个字。
+func isHuaweiLoginURL(url string) bool {
+	value := strings.ToLower(strings.TrimSpace(url))
+	return strings.Contains(value, "auth.huaweicloud.com") ||
+		strings.Contains(value, "id1.cloud.huawei.com") ||
+		strings.Contains(value, "uniportal") ||
+		strings.Contains(value, "/authui/")
+}
+
 func clipRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return string(r[:n]) + "…"
+	return string(runes[:n]) + "…"
 }
