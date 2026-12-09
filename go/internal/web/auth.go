@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +27,17 @@ import (
 //   - token 有效期 30 天
 //   - 首次启动若没有任何用户，允许通过 /api/auth/setup 创建
 type auth struct {
-	mu     sync.RWMutex
-	users  map[string]string    // username -> 密码哈希
-	tokens map[string]tokenInfo // token -> 信息
+	mu                 sync.RWMutex
+	users              map[string]string    // username -> 密码哈希
+	tokens             map[string]tokenInfo // token -> 信息
+	usersPathOverride  string
+	tokensPathOverride string
+	webUISettingsMu    sync.RWMutex
+	webUISettings      webUISettings
+	webUIWhitelist     []netip.Prefix
+	trustedProxies     []netip.Prefix
+	webUISettingsErr   error
+	authChangeMu       sync.Mutex
 
 	// loadErr 记录账号表/令牌表读取失败的原因。
 	//
@@ -45,6 +55,8 @@ type tokenInfo struct {
 	Expires  time.Time `json:"expires"`
 }
 
+type authUsernameContextKey struct{}
+
 const (
 	usersFile  = "panel_users.json"
 	tokensFile = "panel_tokens.json"
@@ -59,12 +71,24 @@ func newAuth() *auth {
 	}
 	a.loadUsers()
 	a.loadTokens()
+	a.loadWebUISettings()
 	go a.gcLoop()
 	return a
 }
 
-func (a *auth) usersPath() string  { return filepath.Join(config.Root(), "state", usersFile) }
-func (a *auth) tokensPath() string { return filepath.Join(config.Root(), "state", tokensFile) }
+func (a *auth) usersPath() string {
+	if a.usersPathOverride != "" {
+		return a.usersPathOverride
+	}
+	return filepath.Join(config.Root(), "state", usersFile)
+}
+
+func (a *auth) tokensPath() string {
+	if a.tokensPathOverride != "" {
+		return a.tokensPathOverride
+	}
+	return filepath.Join(config.Root(), "state", tokensFile)
+}
 
 // loadUsers 读管理员账号表。
 //
@@ -174,21 +198,32 @@ func (a *auth) broken() error {
 // 原来 handleAuthSetup 里 hasUsers() 与 addUser() 是两次独立加锁，
 // 两个并发请求能同时通过检查，后写入者覆盖前者；服务先上线后初始化
 // 的窗口期内，任何能连上端口的人都能把自己设成管理员。
-func (a *auth) setup(username, password string) error {
+func (a *auth) setup(username, password string) (string, error) {
 	a.setupMu.Lock()
 	defer a.setupMu.Unlock()
+	a.authChangeMu.Lock()
+	defer a.authChangeMu.Unlock()
 
 	if err := a.broken(); err != nil {
-		return fmt.Errorf("账号表损坏，拒绝初始化: %w", err)
+		return "", fmt.Errorf("账号表损坏，拒绝初始化: %w", err)
 	}
 	if a.hasUsers() {
-		return fmt.Errorf("已存在管理员账号，不能重复初始化")
+		return "", fmt.Errorf("已存在管理员账号，不能重复初始化")
 	}
-	return a.addUser(username, password)
+	if err := a.addUserLocked(username, password); err != nil {
+		return "", err
+	}
+	return a.issue(username), nil
 }
 
 // addUser 新增账号。
 func (a *auth) addUser(username, password string) error {
+	a.authChangeMu.Lock()
+	defer a.authChangeMu.Unlock()
+	return a.addUserLocked(username, password)
+}
+
+func (a *auth) addUserLocked(username, password string) error {
 	a.mu.Lock()
 	a.users[username] = hashPassword(username, password)
 	a.mu.Unlock()
@@ -205,6 +240,70 @@ func (a *auth) check(username, password string) bool {
 	}
 	got := hashPassword(username, password)
 	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
+}
+
+func (a *auth) login(username, password string) (string, bool) {
+	a.authChangeMu.Lock()
+	defer a.authChangeMu.Unlock()
+	if !a.check(username, password) {
+		return "", false
+	}
+	return a.issue(username), true
+}
+
+func (a *auth) updateCredentials(currentUsername, currentPassword, newUsername, newPassword string) error {
+	a.authChangeMu.Lock()
+	defer a.authChangeMu.Unlock()
+	a.mu.Lock()
+	want, ok := a.users[currentUsername]
+	if !ok || subtle.ConstantTimeCompare([]byte(want), []byte(hashPassword(currentUsername, currentPassword))) != 1 {
+		a.mu.Unlock()
+		return fmt.Errorf("当前密码错误")
+	}
+	if currentUsername != newUsername {
+		if _, exists := a.users[newUsername]; exists {
+			a.mu.Unlock()
+			return fmt.Errorf("用户名已存在")
+		}
+	}
+	if newPassword == "" {
+		newPassword = currentPassword
+	}
+
+	users := make(map[string]string, len(a.users))
+	for username, passwordHash := range a.users {
+		users[username] = passwordHash
+	}
+	delete(users, currentUsername)
+	users[newUsername] = hashPassword(newUsername, newPassword)
+	tokens := make(map[string]tokenInfo, len(a.tokens))
+	for token, info := range a.tokens {
+		if info.Username != currentUsername {
+			tokens[token] = info
+		}
+	}
+	usersData, err := json.MarshalIndent(map[string]any{"users": users}, "", "  ")
+	if err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	tokensData, err := json.MarshalIndent(map[string]any{"tokens": tokens}, "", "  ")
+	if err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	if err := writeFileAtomic(a.tokensPath(), tokensData, 0o600); err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	a.tokens = tokens
+	if err := writeFileAtomic(a.usersPath(), usersData, 0o600); err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	a.users = users
+	a.mu.Unlock()
+	return nil
 }
 
 // issue 签发 token。
@@ -271,6 +370,14 @@ func (a *auth) gcLoop() {
 
 // requireAuth 是中间件：未登录返回 401。
 func (a *auth) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return a.authenticate(next, true)
+}
+
+func (a *auth) requireSession(next http.HandlerFunc) http.HandlerFunc {
+	return a.authenticate(next, false)
+}
+
+func (a *auth) authenticate(next http.HandlerFunc, allowSubnetBypass bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// 账号表损坏 → fail closed。绝不能当成「没有用户」放行 setup。
 		if err := a.broken(); err != nil {
@@ -284,17 +391,25 @@ func (a *auth) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		c, err := r.Cookie(cookieName)
+		username := ""
+		if err == nil {
+			username, _ = a.lookup(c.Value)
+		}
+		if username != "" {
+			next(w, r.WithContext(context.WithValue(r.Context(), authUsernameContextKey{}, username)))
+			return
+		}
+		if allowSubnetBypass && a.authBypassed(r) {
+			next(w, r)
+			return
+		}
 		if err != nil {
 			writeJSONStatus(w, http.StatusUnauthorized,
 				map[string]any{"error": "未登录", "need_login": true})
 			return
 		}
-		if _, ok := a.lookup(c.Value); !ok {
-			writeJSONStatus(w, http.StatusUnauthorized,
-				map[string]any{"error": "登录已过期", "need_login": true})
-			return
-		}
-		next(w, r)
+		writeJSONStatus(w, http.StatusUnauthorized,
+			map[string]any{"error": "登录已过期", "need_login": true})
 	}
 }
 

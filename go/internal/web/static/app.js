@@ -157,29 +157,35 @@ function showMsg(el, text, ok, opts){
 }
 
 // ===== 认证 =====
-let authState = {need_setup:false, logged_in:false, username:'', expire_at:''};
+let authState = {need_setup:false, logged_in:false, auth_bypassed:false, username:'', expire_at:''};
+
+function hasWebUIAccess(){
+  return authState.logged_in || authState.auth_bypassed;
+}
 
 async function checkAuth(){
   try{
     const r = await api('/api/auth/state');
     authState = r;
-    if(r.logged_in){
+    if(r.logged_in || r.auth_bypassed){
       showMain();
-    }else if(r.need_setup){
+      return;
+    }
+    if(r.need_setup){
       $('authTitle').textContent = '首次使用';
       $('authSub').textContent = '创建一个管理员账号，登录有效期 30 天';
       $('setupBlock').style.display = 'block';
       $('loginBlock').style.display = 'none';
       $('authBtn').textContent = '创建并进入';
       $('setupUser').focus();
-    }else{
-      $('authTitle').textContent = 'hwcloud 控制台';
-      $('authSub').textContent = '请登录（有效期 30 天）';
-      $('setupBlock').style.display = 'none';
-      $('loginBlock').style.display = 'block';
-      $('authBtn').textContent = '登录';
-      $('authUser').focus();
+      return;
     }
+    $('authTitle').textContent = 'hwcloud 控制台';
+    $('authSub').textContent = '请登录（有效期 30 天）';
+    $('setupBlock').style.display = 'none';
+    $('loginBlock').style.display = 'block';
+    $('authBtn').textContent = '登录';
+    $('authUser').focus();
   }catch(e){
     showMsg('authMsg', e.message, false);
   }
@@ -191,6 +197,8 @@ function showMain(){
   if(authState.username){
     $('userInfo').textContent = authState.username + (authState.expire_at ? ' · 有效期至 ' + authState.expire_at.slice(0,10) : '');
   }
+  if(!authState.username) $('userInfo').textContent = authState.auth_bypassed ? 'IP 子网免验证' : '';
+  renderWebUICredentialForm();
   loadAccounts();
   loadTimers();
   loadEmailConfig();
@@ -444,10 +452,10 @@ async function queryAccountGrowTaskStatusManually(id){
 
 function scheduleGrowTaskStatusRefresh(){
   if(growTaskStatusRefreshTimer){ clearTimeout(growTaskStatusRefreshTimer); growTaskStatusRefreshTimer = null; }
-  if(!authState.logged_in || document.hidden || !accounts.length) return;
+  if(!hasWebUIAccess() || document.hidden || !accounts.length) return;
   growTaskStatusRefreshTimer = setTimeout(async () => {
     growTaskStatusRefreshTimer = null;
-    if(!authState.logged_in || document.hidden) return;
+    if(!hasWebUIAccess() || document.hidden) return;
     await loadAccountGrowTaskStatuses(accounts);
     scheduleGrowTaskStatusRefresh();
   }, 5 * 60 * 1000);
@@ -747,6 +755,7 @@ function renderAccount(a){
 // loadLogTab 是特例：它需要知道是哪个 tab 被点了，从 data-log 读。
 const DATA_CALL = {
   doAuth, loadAccounts, openAdd, doLogout,
+  saveWebUISettings, reauthWebUICredentials, saveWebUICredentials,
   saveGitCode, closeGitCode, closeTasks,
   doAdd, closeAdd, doLogin, doTrust, closeLogin, savePassword, startManualLoginFromModal,
   hideVnc, copyVncTunnel, copyVncPass,
@@ -2155,6 +2164,102 @@ async function saveGitCode(){
 // ===== 定时任务 / 日志 =====
 // ===== 邮件通知配置 =====
 
+async function loadWebUISettings(){
+  try{
+    const d = await api('/api/webui/settings');
+    const settings = d.settings || d;
+    $('webuiBypassEnabled').checked = !!settings.bypass_auth_subnet_whitelist_enabled;
+    $('webuiSubnetWhitelist').value = settings.bypass_auth_subnet_whitelist || '';
+    $('webuiTrustedProxies').value = settings.trusted_reverse_proxies || '';
+    showMsg('webuiSettingsMsg', d.error || 'WebUI 设置已加载', !d.error);
+    renderWebUICredentialForm();
+  }catch(e){
+    showMsg('webuiSettingsMsg', '读取 WebUI 设置失败：' + e.message, false);
+  }
+}
+
+async function saveWebUISettings(){
+  try{
+    const d = await api('/api/webui/settings', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        bypass_auth_subnet_whitelist_enabled: $('webuiBypassEnabled').checked,
+        bypass_auth_subnet_whitelist: $('webuiSubnetWhitelist').value,
+        trusted_reverse_proxies: $('webuiTrustedProxies').value,
+      }),
+    });
+    if(d.error) return showMsg('webuiSettingsMsg', '保存失败：' + d.error, false);
+    $('webuiSubnetWhitelist').value = d.bypass_auth_subnet_whitelist || '';
+    $('webuiTrustedProxies').value = d.trusted_reverse_proxies || '';
+    showMsg('webuiSettingsMsg', 'WebUI 设置已保存', true);
+  }catch(e){
+    showMsg('webuiSettingsMsg', '保存失败：' + e.message, false);
+  }
+}
+
+function renderWebUICredentialForm(){
+  if(!$('webuiCredentialLogin')) return;
+  const loggedIn = !!(authState.logged_in && authState.username);
+  $('logoutBtn').style.display = authState.auth_bypassed && !authState.logged_in ? 'none' : '';
+  $('webuiCredentialLogin').style.display = loggedIn ? 'none' : 'block';
+  $('webuiCredentialChange').style.display = loggedIn ? 'block' : 'none';
+  if(loggedIn){
+    $('webuiCurrentUsername').textContent = authState.username;
+    $('webuiNewUsername').value = authState.username;
+    return;
+  }
+  $('webuiLoginUsername').value = authState.username || '';
+}
+
+async function reauthWebUICredentials(){
+  const username = $('webuiLoginUsername').value.trim();
+  const password = $('webuiLoginPassword').value;
+  if(!username || !password) return showMsg('webuiCredentialsMsg', '请输入当前用户名和密码', false);
+  try{
+    const result = await api('/api/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({username, password}),
+    });
+    if(result.error) return showMsg('webuiCredentialsMsg', result.error, false);
+    authState = Object.assign({}, authState, {logged_in: true, auth_bypassed: false, username: result.username});
+    $('userInfo').textContent = result.username;
+    $('webuiLoginPassword').value = '';
+    renderWebUICredentialForm();
+    showMsg('webuiCredentialsMsg', '登录成功，现在可以修改当前用户凭据', true);
+  }catch(e){
+    showMsg('webuiCredentialsMsg', e.message, false);
+  }
+}
+
+async function saveWebUICredentials(){
+  const username = $('webuiNewUsername').value.trim();
+  const currentPassword = $('webuiCurrentPassword').value;
+  const newPassword = $('webuiNewPassword').value;
+  if(!currentPassword) return showMsg('webuiCredentialsMsg', '请输入当前密码以确认身份', false);
+  if(newPassword !== $('webuiConfirmPassword').value) return showMsg('webuiCredentialsMsg', '两次输入的新密码不一致', false);
+  try{
+    const result = await api('/api/auth/credentials', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({current_password: currentPassword, username, new_password: newPassword}),
+    });
+    if(result.error) return showMsg('webuiCredentialsMsg', result.error, false);
+    authState = {need_setup: false, logged_in: false, auth_bypassed: false, username: '', expire_at: ''};
+    $('authUser').value = result.username;
+    $('authPw').value = '';
+    $('setupBlock').style.display = 'none';
+    $('loginBlock').style.display = 'block';
+    $('authTitle').textContent = 'hwcloud 控制台';
+    $('authSub').textContent = '凭据已更新，请使用新凭据登录';
+    $('authBtn').textContent = '登录';
+    showAuthScreen('用户名 / 密码已更新，请重新登录');
+  }catch(e){
+    showMsg('webuiCredentialsMsg', e.message, false);
+  }
+}
+
 const EMAIL_SAVED_PASSWORD_MASK = '********';
 let emailPasswordSaved = false;
 let emailPasswordMasked = false;
@@ -2667,8 +2772,8 @@ bindAccountActions();
 
 checkAuth().then(() => {
   // 刷新页面后把还在跑的后台任务接上进度显示
-  if(authState.logged_in) resumeRunningJobs();
-  if(authState.logged_in) applyURLParams();
+  if(hasWebUIAccess()) resumeRunningJobs();
+  if(hasWebUIAccess()) applyURLParams();
 });
 
 // applyURLParams 处理地址栏里的深链接参数。
@@ -2727,7 +2832,7 @@ function applyURLParams(){
 
 // 页面重新可见时立刻刷新一次，补上后台期间错过的更新
 document.addEventListener('visibilitychange', () => {
-  if(!document.hidden && authState.logged_in){
+  if(!document.hidden && hasWebUIAccess()){
     loadAccounts({refreshTaskStatuses: false});
     refreshLog();
     resumeRunningJobs();
@@ -2738,9 +2843,9 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 setInterval(() => {
-  if(authState.logged_in) loadAccounts({refreshTaskStatuses: false});
+  if(hasWebUIAccess()) loadAccounts({refreshTaskStatuses: false});
 }, 45000);
 // 日志自动刷新：5 秒一次，只刷新当前 tab
 setInterval(() => {
-  if(authState.logged_in) refreshLog();
+  if(hasWebUIAccess()) refreshLog();
 }, 5000);

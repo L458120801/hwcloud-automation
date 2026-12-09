@@ -231,6 +231,9 @@ func (s *Server) Start() error {
 
 	// 受保护接口
 	guard := s.auth.requireAuth
+	strictGuard := s.auth.requireSession
+	mux.HandleFunc("/api/webui/settings", guard(s.handleWebUISettings))
+	mux.HandleFunc("/api/auth/credentials", strictGuard(s.handleAuthCredentials))
 	mux.HandleFunc("/api/auth/users", guard(s.handleAuthUsers))
 	mux.HandleFunc("/api/accounts", guard(s.handleAccounts))
 	mux.HandleFunc("/api/accounts/add", guard(s.handleAddAccount))
@@ -260,7 +263,7 @@ func (s *Server) Start() error {
 	//
 	// 为什么走面板代理而不是直接暴露 6080：
 	//   websockify 只监听 127.0.0.1，外网够不着；而且它自己不带鉴权。
-	//   挂在面板下就复用了面板的登录态 —— 没登录的人打不开 VNC。
+	//   挂在面板下复用面板鉴权；IP 子网白名单也适用于网页版 VNC。
 	//
 	// 注意：WebSocket 升级请求也要过这层，所以用 httputil.ReverseProxy，
 	// 它原生支持 Upgrade。
@@ -2974,7 +2977,7 @@ func (s *Server) consumeVNCWSTicket(ticket string) bool {
 	return now.Before(expires)
 }
 
-// handleVNCWebSocket 先接受有效会话 Cookie；HTTP 下则只允许 WebSocket 握手使用票据。
+// handleVNCWebSocket 接受有效会话、白名单来源或一次性 WebSocket 票据。
 func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request) {
 	if err := s.auth.broken(); err != nil {
 		http.Error(w, "面板账号数据损坏，请检查 state/panel_users.json："+err.Error(), http.StatusInternalServerError)
@@ -2997,6 +3000,9 @@ func (s *Server) authorizeVNCWebSocket(r *http.Request) bool {
 		if _, ok := s.auth.lookup(c.Value); ok {
 			return true
 		}
+	}
+	if s.auth.authBypassed(r) {
+		return true
 	}
 	return isWebSocketUpgrade(r) && s.consumeVNCWSTicket(r.URL.Query().Get("ticket"))
 }
@@ -3571,10 +3577,11 @@ func (s *Server) handleAuthState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{
-		"need_setup": !setup,
-		"logged_in":  username != "",
-		"username":   username,
-		"expire_at":  expire,
+		"need_setup":    !setup,
+		"logged_in":     username != "",
+		"auth_bypassed": setup && username == "" && s.auth.authBypassed(r),
+		"username":      username,
+		"expire_at":     expire,
 	})
 }
 
@@ -3613,12 +3620,12 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 
 	// setup 内部用 setupMu 串行化「检查 + 创建」，消除 TOCTOU：
 	// 原来 hasUsers() 与 addUser() 是两次独立加锁，两个并发请求都能通过检查。
-	if err := s.auth.setup(req.Username, req.Password); err != nil {
+	tok, err := s.auth.setup(req.Username, req.Password)
+	if err != nil {
 		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
 
-	tok := s.auth.issue(req.Username)
 	setCookie(w, r, tok)
 	svcLog("[auth] 管理员账号已创建: %s（来自 %s）", req.Username, clientIP(r))
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
@@ -3642,12 +3649,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if !s.auth.check(req.Username, req.Password) {
+	tok, ok := s.auth.login(req.Username, req.Password)
+	if !ok {
 		fmt.Printf("[auth] 登录失败: %s（来自 %s）\n", req.Username, clientIP(r))
 		writeJSON(w, map[string]any{"error": "账号或密码错误"})
 		return
 	}
-	tok := s.auth.issue(req.Username)
 	setCookie(w, r, tok)
 	fmt.Printf("[auth] 登录成功: %s（来自 %s）\n", req.Username, clientIP(r))
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
@@ -3698,6 +3705,46 @@ func (s *Server) handleAuthUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAuthCredentials(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !sameOrigin(r) {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "跨站请求已拒绝"})
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		Username        string `json:"username"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.CurrentPassword == "" || len(req.Username) < 3 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "请验证当前密码，用户名至少 3 位"})
+		return
+	}
+	if req.NewPassword != "" && len(req.NewPassword) < 6 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "新密码至少 6 位"})
+		return
+	}
+	username := r.Context().Value(authUsernameContextKey{}).(string)
+	if err := s.auth.updateCredentials(username, req.CurrentPassword, req.Username, req.NewPassword); err != nil {
+		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	name, _, httpOnly, secure, path, sameSite := cookieOpts(r)
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: "", Path: path, MaxAge: -1, HttpOnly: httpOnly,
+		Secure: secure, SameSite: sameSite,
+	})
+	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
 }
 
 func setCookie(w http.ResponseWriter, r *http.Request, tok string) {

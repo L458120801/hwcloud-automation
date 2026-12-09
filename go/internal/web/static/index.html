@@ -72,6 +72,10 @@
         <span class="sidebar-nav-icon">✉️</span>
         <span>邮件通知</span>
       </a>
+      <a class="sidebar-nav-item" data-nav="webui">
+        <span class="sidebar-nav-icon">🔐</span>
+        <span>WebUI</span>
+      </a>
       <a class="sidebar-nav-item" data-nav="labs">
         <span class="sidebar-nav-icon">🧪</span>
         <span>可用实验</span>
@@ -83,7 +87,7 @@
     </nav>
 
     <div class="sidebar-footer">
-      <button class="btn btn-ghost btn-sm" data-call="doLogout" style="width:100%">退出登录</button>
+      <button class="btn btn-ghost btn-sm" id="logoutBtn" data-call="doLogout" style="width:100%">退出登录</button>
     </div>
   </aside>
 
@@ -273,6 +277,75 @@
               <div id="emailState" style="color:var(--color-text-muted)">读取中…</div>
             </div>
             <div class="msg" id="emailMsg"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- WebUI 认证与访问设置 -->
+      <div id="webuiPage" class="page-section" style="display:none">
+        <div class="card webui-settings-card">
+          <div class="card-header">
+            <h2 class="card-title">IP 子网白名单</h2>
+          </div>
+          <div class="card-body">
+            <p class="webui-settings-description">启用后，白名单内的客户端可免面板登录访问控制台及网页版 VNC。命令行任务和 VNC 自身密码验证不受影响。</p>
+            <label class="webui-checkbox">
+              <input type="checkbox" id="webuiBypassEnabled">
+              <span>对 IP 子网白名单中的客户端跳过身份验证</span>
+            </label>
+            <div class="form-group">
+              <label class="form-label" for="webuiSubnetWhitelist">IP 子网白名单</label>
+              <textarea class="form-input webui-textarea" id="webuiSubnetWhitelist" placeholder="例如：192.168.1.0/24&#10;2001:db8::/32"></textarea>
+              <div class="webui-settings-help">支持 IPv4、IPv6 地址或 CIDR，每行一个，也可用逗号分隔。</div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="webuiTrustedProxies">可信反向代理 IP 子网</label>
+              <textarea class="form-input webui-textarea" id="webuiTrustedProxies" placeholder="例如：127.0.0.1/32"></textarea>
+              <div class="webui-settings-help">只有请求来源属于可信代理时才使用 X-Forwarded-For 识别客户端 IP。未使用反向代理可留空。</div>
+            </div>
+            <button class="btn btn-primary" data-call="saveWebUISettings">保存白名单设置</button>
+            <div class="msg" id="webuiSettingsMsg"></div>
+          </div>
+        </div>
+
+        <div class="card webui-settings-card">
+          <div class="card-header">
+            <h2 class="card-title">用户名 / 密码</h2>
+          </div>
+          <div class="card-body">
+            <div id="webuiCredentialLogin" style="display:none">
+              <p class="webui-settings-description">当前通过 IP 白名单访问。请先登录，以确认要修改的用户身份。</p>
+              <div class="form-group">
+                <label class="form-label" for="webuiLoginUsername">当前用户名</label>
+                <input class="form-input" id="webuiLoginUsername" autocomplete="username">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="webuiLoginPassword">当前密码</label>
+                <input class="form-input" id="webuiLoginPassword" type="password" autocomplete="current-password">
+              </div>
+              <button class="btn btn-primary" data-call="reauthWebUICredentials">登录以修改凭据</button>
+            </div>
+            <div id="webuiCredentialChange" style="display:none">
+              <p class="webui-settings-description">当前登录用户：<strong id="webuiCurrentUsername"></strong>。修改时需再次验证当前密码，成功后该用户的现有会话都会退出。</p>
+              <div class="form-group">
+                <label class="form-label" for="webuiNewUsername">新用户名</label>
+                <input class="form-input" id="webuiNewUsername" autocomplete="username">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="webuiCurrentPassword">当前密码</label>
+                <input class="form-input" id="webuiCurrentPassword" type="password" autocomplete="current-password">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="webuiNewPassword">新密码</label>
+                <input class="form-input" id="webuiNewPassword" type="password" autocomplete="new-password" placeholder="留空表示不修改密码">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="webuiConfirmPassword">确认新密码</label>
+                <input class="form-input" id="webuiConfirmPassword" type="password" autocomplete="new-password">
+              </div>
+              <button class="btn btn-primary" data-call="saveWebUICredentials">更新用户名 / 密码</button>
+            </div>
+            <div class="msg" id="webuiCredentialsMsg"></div>
           </div>
         </div>
       </div>
@@ -579,6 +652,7 @@ document.querySelectorAll('[data-nav]').forEach(item => {
       'accounts': '账号管理',
       'timers': '定时任务',
       'email': '邮件通知',
+      'webui': 'WebUI',
       'labs': '可用实验',
       'logs': '日志查看'
     };
@@ -590,14 +664,9 @@ document.querySelectorAll('[data-nav]').forEach(item => {
     if(targetPage) targetPage.style.display = 'block';
 
     // 触发对应页面的加载逻辑
-    if(target === 'timers') {
-      loadTimers();
-    } else if(target === 'labs') {
-      // 实验页面需要手动点查询
-    } else if(target === 'logs') {
-      // 日志页面在切换时刷新
-      if(typeof loadLogRefresh === 'function') loadLogRefresh();
-    }
+    if(target === 'timers') loadTimers();
+    if(target === 'webui') loadWebUISettings();
+    if(target === 'logs' && typeof loadLogRefresh === 'function') loadLogRefresh();
   });
 });
 

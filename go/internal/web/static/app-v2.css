@@ -325,6 +325,45 @@ body {
   color: var(--color-text-secondary);
 }
 
+.webui-settings-card {
+  max-width: 900px;
+}
+
+.webui-settings-description,
+.webui-settings-help {
+  color: var(--color-text-muted);
+}
+
+.webui-settings-description {
+  margin: 0 0 var(--space-5);
+}
+
+.webui-settings-help {
+  font-size: var(--font-size-xs);
+  margin-top: var(--space-2);
+}
+
+.webui-checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.webui-checkbox input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--color-primary);
+}
+
+.webui-textarea {
+  min-height: 100px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
 /* ========== 账号卡片 ========== */
 
 .account-grid {
