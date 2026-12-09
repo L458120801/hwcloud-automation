@@ -2278,25 +2278,35 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	// 现在真正绕开锁，任何时候点都能秒回。
 	if name == "task-status" {
 		stateDir := filepath.Join(config.Root(), "accounts", id, "state")
+		writeTaskStatusError := func(message string) {
+			out := map[string]any{
+				"error":         message,
+				"tracked_tasks": trackedGrowTasks(nil),
+				"backend":       "grow-new",
+			}
+			if snapshot, ok := cachedGrowTaskStatus(id); ok {
+				out["tracked_tasks"] = snapshot.Tasks
+				out["cached"] = true
+				out["cached_at"] = snapshot.At.In(growTaskStatusLocation).Format("2006-01-02 15:04")
+			}
+			writeJSON(w, out)
+		}
 		gs, err := huawei.NewGrowSessionForAccount(stateDir)
 		if err != nil {
-			writeJSON(w, map[string]any{
-				"error":         "读取会话失败：" + err.Error(),
-				"tracked_tasks": trackedGrowTasks(nil),
-			})
+			writeTaskStatusError("读取会话失败：" + err.Error())
 			return
 		}
 		tasks, err := gs.PersonalTasks()
 		if err != nil {
-			writeJSON(w, map[string]any{
-				"error":         "读取新版成长中心任务失败：" + err.Error(),
-				"tracked_tasks": trackedGrowTasks(nil),
-				"backend":       "grow-new",
-			})
+			writeTaskStatusError("读取新版成长中心任务失败：" + err.Error())
 			return
 		}
+		tracked := trackedGrowTasks(tasks)
+		if err := storeGrowTaskStatus(id, tracked); err != nil {
+			svcLog("[task-status] %s 任务状态缓存写入失败: %v", id, err)
+		}
 		writeJSON(w, map[string]any{
-			"tracked_tasks": trackedGrowTasks(tasks),
+			"tracked_tasks": tracked,
 			"backend":       "grow-new",
 		})
 		return

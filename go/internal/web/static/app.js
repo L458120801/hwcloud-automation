@@ -385,7 +385,7 @@ function applyCachedAccountGrowTaskStatuses(list){
   for(const account of list){
     const cached = growTaskStatusCache.get(String(account.id));
     const card = accountCardFor(account.id);
-    if(cached && card) renderAccountGrowTaskStatuses(card, cached.trackedTasks, cached.error);
+    if(cached && card) renderAccountGrowTaskStatuses(card, cached.trackedTasks, cached.error, cached.cachedAt);
   }
 }
 
@@ -407,7 +407,8 @@ async function queryAccountGrowTaskStatus(id){
       const result = await api('/api/accounts/run?id=' + encodeURIComponent(accountId) + '&name=task-status', {method: 'POST'});
       snapshot = {
         trackedTasks: result.tracked_tasks || [],
-        error: result.error || '',
+        error: result.cached ? '' : (result.error || ''),
+        cachedAt: result.cached_at || '',
       };
     }catch(e){
       if(e.message === 'need_login' || e.message === 'need_setup' || e.message === 'panel_broken') return null;
@@ -422,7 +423,7 @@ async function queryAccountGrowTaskStatus(id){
       growTaskStatusCache.set(accountId, snapshot);
       const card = accountCardFor(accountId);
       if(card){
-        renderAccountGrowTaskStatuses(card, snapshot.trackedTasks, snapshot.error);
+        renderAccountGrowTaskStatuses(card, snapshot.trackedTasks, snapshot.error, snapshot.cachedAt);
       }
     }
     return snapshot || null;
@@ -452,18 +453,19 @@ function scheduleGrowTaskStatusRefresh(){
   }, 5 * 60 * 1000);
 }
 
-function renderAccountGrowTaskStatuses(card, tracked, error){
+function renderAccountGrowTaskStatuses(card, tracked, error, cachedAt){
   const byTag = new Map((Array.isArray(tracked) ? tracked : []).map(task => [task.tag, task]));
   const rows = card.querySelectorAll('.account-grow-task-row');
+  const displayError = error && !cachedAt;
   let done = 0, unknown = 0;
   rows.forEach(row => {
     const task = byTag.get(row.dataset.taskTag);
-    const status = error ? 'unknown' : ((task && task.status) || 'unknown');
+    const status = displayError ? 'unknown' : ((task && task.status) || 'unknown');
     const state = status === 'done' ? 'done' : (status === 'pending' ? 'pending' : 'unknown');
     const labels = {done: '已完成', pending: '未完成', unknown: '状态未知'};
     const symbols = {done: '√', pending: '×', unknown: '—'};
     const points = row.querySelector('[data-task-points]');
-    const hasPoints = !error && task && typeof task.points === 'number' && Number.isFinite(task.points);
+    const hasPoints = !displayError && task && typeof task.points === 'number' && Number.isFinite(task.points);
     if(points){
       points.textContent = hasPoints ? ('+' + task.points + '分') : '—分';
       points.classList.toggle('is-unknown', !hasPoints);
@@ -487,10 +489,12 @@ function renderAccountGrowTaskStatuses(card, tracked, error){
   }
   const note = card.querySelector('[data-task-note]');
   if(note){
-    note.textContent = error
+    note.textContent = cachedAt
+      ? '当前显示今日缓存（最后查询时间：' + cachedAt + '）；每 5 分钟自动刷新。'
+      : (error
       ? '任务状态暂不可用：' + error
-      : (unknown ? '部分任务未返回状态；— 表示暂时无法确认。每 5 分钟自动刷新。' : '√ 已完成　× 未完成 · 每 5 分钟自动刷新');
-    note.classList.toggle('has-error', !!error);
+      : (unknown ? '部分任务未返回状态；— 表示暂时无法确认。每 5 分钟自动刷新。' : '√ 已完成　× 未完成 · 每 5 分钟自动刷新'));
+    note.classList.toggle('has-error', !!displayError);
   }
   const button = card.querySelector('[data-act="query-tasks"]');
   if(button && !growTaskStatusLoading.has(card.dataset.id)){
