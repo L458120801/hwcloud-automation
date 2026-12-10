@@ -53,13 +53,9 @@ type Server struct {
 	// CLI 定时任务是独立进程，内存缓存在那边写不进面板进程，
 	// 落盘缓存才能让「CLI 跑完任务 → 面板显示新积分」成立。
 
-	// 账号探测结果缓存 + 后台刷新单飞标志。
-	//
-	// 为什么需要：探测要过 withAccount（全局 s.mu），长任务持锁时
-	// 列表接口会被拖死（前端停在「加载中…」）。改成读缓存秒回、
-	// 后台异步刷新，面板就不再受长任务影响。
+	// 在线探测后台刷新单飞标志。
+	// 长任务持锁时账号列表不能等在线探测，后台单飞刷新即可。
 	probeMu      sync.Mutex
-	probeCache   map[string]probeSnapshot
 	probeRunning bool
 
 	// 长任务（日常、周常、在开发者作品展览馆中发布作品）的异步执行状态。
@@ -119,7 +115,6 @@ func NewServer(addr string) (*Server, error) {
 		pending:     map[string]pendingAccount{},
 		vncTickets:  map[string]time.Time{},
 		loginFailAt: map[string]time.Time{},
-		probeCache:  map[string]probeSnapshot{},
 		jobs:        map[string]*jobState{},
 		followups:   map[string]*panelFollowupGroup{},
 	}
@@ -321,6 +316,7 @@ func (s *Server) Start() error {
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go s.runGrowTaskStatusCachePolling(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -440,6 +436,14 @@ func (s *Server) withAccountTry(id string, fn func() any) bool {
 // handleAccounts 返回所有账号及其状态。
 func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	list := s.store.List()
+	for i := range list {
+		latest, err := s.store.RefreshCheckStatus(list[i].ID)
+		if err != nil {
+			svcLog("[accounts] %s 同步在线状态失败: %v", list[i].ID, err)
+			continue
+		}
+		list[i] = latest
+	}
 
 	// 先用缓存/静态数据秒回，探测放后台。
 	//
@@ -461,14 +465,6 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	beansOf := make(map[string]int, len(list))
 	for i := range list {
 		a := &list[i]
-		if snap, ok := s.cachedProbe(a.ID); ok {
-			a.Alive = snap.Alive
-			if snap.Username != "" {
-				a.Username = snap.Username
-			}
-			a.RemainDays = snap.Remain
-			a.LastCheck = snap.At.Format("2006-01-02 15:04:05")
-		}
 		if e, ok := cachedPointsEntry(a.ID); ok {
 			beansOf[a.ID] = e.Points
 		} else {
@@ -481,7 +477,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	// 返回完整手机号，方便直接核对与复制
 	out := make([]map[string]any, 0, len(list))
 	for _, a := range list {
-		out = append(out, map[string]any{
+		item := map[string]any{
 			"id":            a.ID,
 			"phone":         a.Phone,
 			"remark":        a.Remark,
@@ -510,7 +506,14 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			"gitcode_bind_at":    a.GitCodeBindAt,
 			// 积分：-1 表示取不到（离线或接口失败），前端显示 —
 			"beans": beansOf[a.ID],
-		})
+		}
+		if snapshot, ok := cachedGrowTaskStatus(a.ID); ok {
+			item["task_status_cache"] = map[string]any{
+				"tracked_tasks": snapshot.Tasks,
+				"cached_at":     snapshot.At.In(growTaskStatusLocation).Format("2006-01-02 15:04"),
+			}
+		}
+		out = append(out, item)
 	}
 	writeJSON(w, map[string]any{
 		"accounts":     out,
@@ -518,31 +521,70 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// probeSnapshot 是一次探测的结果快照。
-type probeSnapshot struct {
-	Alive    bool
-	Username string
-	Remain   float64
-	Beans    int
-	At       time.Time
+func (s *Server) runGrowTaskStatusCachePolling(ctx context.Context) {
+	s.refreshOnlineGrowTaskStatusCache()
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.refreshOnlineGrowTaskStatusCache()
+		}
+	}
 }
 
-// cachedProbe 读上次探测结果。
-//
-// 超过 5 分钟的快照视为不可信，不再返回 —— 否则后台刷新因为长任务占锁
-// 一直失败时，界面会拿着几小时前的「在线」当真，用户以为账号好好的。
-// 返回 false 让调用方显示「未知」，比显示一个错的「在线」好。
-func (s *Server) cachedProbe(id string) (probeSnapshot, bool) {
-	s.probeMu.Lock()
-	defer s.probeMu.Unlock()
-	snap, ok := s.probeCache[id]
-	if !ok {
-		return snap, false
+func (s *Server) refreshOnlineGrowTaskStatusCache() {
+	for _, acc := range s.store.List() {
+		s.refreshAccountGrowTaskStatusCache(acc.ID)
 	}
-	if time.Since(snap.At) > 5*time.Minute {
-		return snap, false
+}
+
+func (s *Server) refreshAccountGrowTaskStatusCache(id string) {
+	recordProbeStatus := func(alive bool, errMsg string) {
+		if err := s.store.MarkProbeStatus(id, alive, "", errMsg); err != nil {
+			svcLog("[task-status-cache] %s 在线状态缓存写入失败: %v", id, err)
+		}
 	}
-	return snap, true
+	acc, err := s.store.RefreshCheckStatus(id)
+	if err != nil {
+		svcLog("[task-status-cache] %s 同步在线状态失败: %v", id, err)
+		return
+	}
+	if acc.LastCheck != "" && !acc.Alive {
+		return
+	}
+	stateDir := filepath.Join(config.Root(), "accounts", id, "state")
+	session, err := huawei.NewGrowSessionForAccount(stateDir)
+	if err != nil {
+		if acc.LastCheck == "" {
+			recordProbeStatus(false, err.Error())
+		}
+		svcLog("[task-status-cache] %s 创建成长中心会话失败: %v", id, err)
+		return
+	}
+	if acc.LastCheck == "" {
+		if _, err := session.UserInfo(); err != nil {
+			recordProbeStatus(false, err.Error())
+			return
+		}
+		recordProbeStatus(true, "")
+	}
+	tasks, err := session.PersonalTasks()
+	if err != nil {
+		_, probeErr := session.UserInfo()
+		if probeErr != nil {
+			recordProbeStatus(false, probeErr.Error())
+		} else {
+			recordProbeStatus(true, "")
+		}
+		svcLog("[task-status-cache] %s 查询成长中心任务失败: %v", id, err)
+		return
+	}
+	if err := storeGrowTaskStatus(id, trackedGrowTasks(tasks)); err != nil {
+		svcLog("[task-status-cache] %s 缓存写入失败: %v", id, err)
+	}
 }
 
 // refreshProbesAsync 起一个后台 goroutine 刷新所有账号的探测结果。
@@ -565,13 +607,7 @@ func (s *Server) refreshProbesAsync() {
 			s.probeMu.Unlock()
 		}()
 		for _, a := range s.store.List() {
-			alive, username, remain, beans := s.probeAccountFull(a.ID)
-			s.probeMu.Lock()
-			s.probeCache[a.ID] = probeSnapshot{
-				Alive: alive, Username: username, Remain: remain,
-				Beans: beans, At: time.Now(),
-			}
-			s.probeMu.Unlock()
+			s.probeAccountFull(a.ID)
 		}
 	}()
 }
@@ -588,13 +624,19 @@ func (s *Server) probeAccount(id string) (bool, string, float64) {
 // 分支 → autoLogin）。Go 的 sync.Mutex 不可重入，用 withAccount 会自锁死。
 func (s *Server) probeAccountTry(id string) bool {
 	var alive bool
+	var username string
+	var probeErr string
 	ok := s.withAccountTry(id, func() any {
 		info, err := task.SessionInfo()
 		if err != nil {
+			probeErr = err.Error()
 			return nil
 		}
 		if v, ok := info["alive"].(bool); ok {
 			alive = v
+		}
+		if v, ok := info["username"].(string); ok {
+			username = v
 		}
 		return nil
 	})
@@ -602,6 +644,9 @@ func (s *Server) probeAccountTry(id string) bool {
 		// 拿不到锁说明有任务在跑，那就认为「不是我们该管的」，
 		// 让调用方继续走登录流程（登录本身不需要这把锁）。
 		return false
+	}
+	if err := s.store.MarkProbeStatus(id, alive, username, probeErr); err != nil {
+		svcLog("[probe] %s 在线状态缓存写入失败: %v", id, err)
 	}
 	return alive
 }
@@ -618,11 +663,13 @@ func (s *Server) probeAccountFull(id string) (bool, string, float64, int) {
 	var alive bool
 	var username string
 	var remain float64
+	var probeErr string
 	beans := -1
 
 	ok := s.withAccountTry(id, func() any {
 		info, err := task.SessionInfo()
 		if err != nil {
+			probeErr = err.Error()
 			return nil
 		}
 		if v, ok := info["alive"].(bool); ok {
@@ -637,11 +684,23 @@ func (s *Server) probeAccountFull(id string) (bool, string, float64, int) {
 		return nil
 	})
 	if !ok {
-		// 锁被占：返回缓存快照，别阻塞调用方
-		if snap, hit := s.cachedProbe(id); hit {
-			return snap.Alive, snap.Username, snap.Remain, snap.Beans
+		// 锁被占：返回账号记录中的共享状态，别阻塞调用方。
+		acc, err := s.store.RefreshCheckStatus(id)
+		if err != nil {
+			svcLog("[probe] %s 同步在线状态失败: %v", id, err)
+			return false, "", 0, -1
 		}
-		return false, "", 0, -1
+		if e, hit := cachedPointsEntry(id); hit {
+			beans = e.Points
+		}
+		return acc.Alive, acc.Username, acc.RemainDays, beans
+	}
+	if probeErr != "" {
+		if err := s.store.MarkProbeStatus(id, false, "", probeErr); err != nil {
+			svcLog("[probe] %s 在线状态缓存写入失败: %v", id, err)
+		}
+	} else if err := s.store.MarkChecked(id, alive, username, remain, ""); err != nil {
+		svcLog("[probe] %s 在线状态缓存写入失败: %v", id, err)
 	}
 
 	// 积分只读持久缓存（不联网）。
@@ -906,17 +965,6 @@ func floatOf(v any) float64 {
 	return f
 }
 
-// intOf 把 any 安全转成 int；非数值（nil、缺失）返回 -1。
-func intOf(v any) int {
-	if f, ok := v.(float64); ok {
-		return int(f)
-	}
-	if i, ok := v.(int); ok {
-		return i
-	}
-	return -1
-}
-
 // handleCheckAccount 检查单个账号。
 func (s *Server) handleCheckAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
@@ -938,6 +986,9 @@ func (s *Server) handleCheckAccount(w http.ResponseWriter, r *http.Request) {
 	info, err := task.SessionInfoFor(stateDir)
 	out := map[string]any{"id": id, "stale": false}
 	if err != nil {
+		if writeErr := s.store.MarkProbeError(id, err.Error()); writeErr != nil {
+			svcLog("[check] %s 在线状态缓存写入失败: %v", id, writeErr)
+		}
 		// 读不到就如实说，不要拿旧缓存冒充当前状态
 		out["alive"] = nil
 		out["stale"] = true
@@ -954,6 +1005,9 @@ func (s *Server) handleCheckAccount(w http.ResponseWriter, r *http.Request) {
 	if v, ok := info["auth_remaining_days"].(float64); ok {
 		out["remain_days"] = v
 	}
+	if err := s.store.MarkChecked(id, boolOf(info["alive"]), strOf(info["username"]), floatOf(info["auth_remaining_days"]), ""); err != nil {
+		svcLog("[check] %s 在线状态缓存写入失败: %v", id, err)
+	}
 	// 「检查」是显式操作：顺手现查一次新站积分并写缓存。
 	// 查不到不改缓存（保持上次的值），也不把失败当成错误返回 ——
 	// 检查按钮的主任务是会话状态，积分只是顺带。
@@ -963,16 +1017,6 @@ func (s *Server) handleCheckAccount(w http.ResponseWriter, r *http.Request) {
 		out["beans"] = e.Points
 		out["beans_stale"] = true
 	}
-	// 顺手更新探测缓存，账号卡片下次刷新能直接看到
-	s.probeMu.Lock()
-	s.probeCache[id] = probeSnapshot{
-		Alive:    boolOf(info["alive"]),
-		Username: strOf(info["username"]),
-		Remain:   floatOf(info["auth_remaining_days"]),
-		Beans:    intOf(out["beans"]),
-		At:       time.Now(),
-	}
-	s.probeMu.Unlock()
 	writeJSON(w, out)
 }
 
@@ -1138,6 +1182,7 @@ func (s *Server) handleManualLogin(w http.ResponseWriter, r *http.Request) {
 	// 以后会话彻底失效时面板才能自动重登（否则只能手动再登）。
 	now := time.Now().Format("2006-01-02 15:04:05")
 	password := strings.TrimSpace(req.Password)
+	newAccount := false
 	if _, ok := s.store.Get(id); ok {
 		_ = s.store.Update(id, func(a *account.Account) {
 			a.Trusted = true
@@ -1149,6 +1194,7 @@ func (s *Server) handleManualLogin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// 账号不在库里（只有目录）：现在入库，id 即手机号。
 		if _, err := s.store.Add(id, password); err == nil {
+			newAccount = true
 			_ = s.store.Update(id, func(a *account.Account) {
 				a.Trusted = true
 				a.TrustedAt = now
@@ -1156,6 +1202,9 @@ func (s *Server) handleManualLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.store.MarkChecked(id, true, username, 0, "")
+	if newAccount {
+		go s.refreshAccountGrowTaskStatusCache(id)
+	}
 	svcLog("[manual-login] %s 登录成功：%s", id, username)
 	writeJSON(w, map[string]any{"ok": true, "username": username})
 }
@@ -2851,8 +2900,7 @@ func (s *Server) handleRunTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 任务后刷新状态
-	alive, username, remain := s.probeAccount(id)
-	s.store.MarkChecked(id, alive, username, remain, "")
+	s.probeAccount(id)
 
 	// 2026-11-23：做完任务后现查一次积分写缓存（显式更新时机）。
 	// 只对「产积分」的任务查：查询/工具类（tasks/beans/session/check/...）
@@ -3367,9 +3415,11 @@ func (s *Server) handleCscSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.Stage == "done" {
 		// 登录成功：如果这是待定账号，现在才真正入库
+		newAccount := false
 		if p, ok := s.pendingGet(req.ID); ok {
 			if a, err := s.store.Add(p.Phone, p.Password); err == nil {
 				_ = a
+				newAccount = true
 			}
 			s.pendingDrop(req.ID)
 		}
@@ -3379,6 +3429,9 @@ func (s *Server) handleCscSubmit(w http.ResponseWriter, r *http.Request) {
 			a.TrustedAt = time.Now().Format("2006-01-02 15:04:05")
 			a.HwidCasSid = res.Sid
 		})
+		if newAccount {
+			go s.refreshAccountGrowTaskStatusCache(req.ID)
+		}
 		writeJSON(w, res)
 		return
 	}
@@ -3941,9 +3994,11 @@ func (s *Server) handleCamoufoxLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 待定账号这时才真正入库
+	newAccount := false
 	if p, ok := s.pendingGet(req.ID); ok {
 		if _, err := s.store.Add(p.Phone, p.Password); err == nil {
 			s.pendingDrop(req.ID)
+			newAccount = true
 		}
 	}
 	// 用户名必须从会话里取，不能写手机号。
@@ -3969,6 +4024,9 @@ func (s *Server) handleCamoufoxLogin(w http.ResponseWriter, r *http.Request) {
 			a.TrustedAt = time.Now().Format("2006-01-02 15:04:05")
 		}
 	})
+	if newAccount {
+		go s.refreshAccountGrowTaskStatusCache(req.ID)
+	}
 
 	writeJSON(w, map[string]any{
 		"stage":   "done",

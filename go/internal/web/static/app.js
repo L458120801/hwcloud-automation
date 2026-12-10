@@ -6,7 +6,6 @@ const growTaskStatusCache = new Map();
 const growTaskStatusInFlight = new Map();
 const growTaskStatusLoading = new Set();
 const growTaskPanelExpanded = new Map();
-let growTaskStatusRefreshTimer = null;
 
 const $ = id => document.getElementById(id);
 
@@ -253,8 +252,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ===== 账号列表 =====
-async function loadAccounts(options){
-  const refreshTaskStatuses = !(options && options.refreshTaskStatuses === false);
+async function loadAccounts(){
   try{
     const d = await api('/api/accounts');
     growTaskCatalog = Array.isArray(d.task_catalog) ? d.task_catalog : growTaskCatalog;
@@ -266,21 +264,29 @@ async function loadAccounts(options){
     for(const id of growTaskPanelExpanded.keys()){
       if(!accountIDs.has(id)) growTaskPanelExpanded.delete(id);
     }
+    for(const account of accounts){
+      const id = String(account.id);
+      const cached = account.task_status_cache;
+      if(cached){
+        growTaskStatusCache.set(id, {
+          trackedTasks: cached.tracked_tasks,
+          error: '',
+          cachedAt: cached.cached_at,
+        });
+      }else{
+        growTaskStatusCache.delete(id);
+      }
+    }
     $('accCount').textContent = accounts.length;
 
     if(!accounts.length){
       growTaskStatusCache.clear();
       growTaskPanelExpanded.clear();
-      if(growTaskStatusRefreshTimer){ clearTimeout(growTaskStatusRefreshTimer); growTaskStatusRefreshTimer = null; }
       $('accList').innerHTML = '<div class="empty-state"><div class="empty-state-icon">👤</div><div class="empty-state-title">还没有账号</div><div class="empty-state-description">点击右上角「添加账号」按钮添加您的第一个账号</div></div>';
       return;
     }
 
     renderAccountsList(accounts);
-    if(refreshTaskStatuses){
-      loadAccountGrowTaskStatuses(accounts);
-      scheduleGrowTaskStatusRefresh();
-    }
 
     // 后台补查绑定状态：有 GitCode 用户名但还没查过的，悄悄查一次。
     //
@@ -376,19 +382,6 @@ function accountCardFor(id){
     .find(card => card.dataset.id === String(id)) || null;
 }
 
-async function loadAccountGrowTaskStatuses(list){
-  const queue = list.slice();
-  let next = 0;
-  const workerCount = Math.min(2, queue.length);
-  const workers = Array.from({length: workerCount}, async () => {
-    while(next < queue.length){
-      const account = queue[next++];
-      await queryAccountGrowTaskStatus(account.id);
-    }
-  });
-  await Promise.all(workers);
-}
-
 function applyCachedAccountGrowTaskStatuses(list){
   for(const account of list){
     const cached = growTaskStatusCache.get(String(account.id));
@@ -447,18 +440,6 @@ async function queryAccountGrowTaskStatus(id){
 
 async function queryAccountGrowTaskStatusManually(id){
   await queryAccountGrowTaskStatus(id);
-  scheduleGrowTaskStatusRefresh();
-}
-
-function scheduleGrowTaskStatusRefresh(){
-  if(growTaskStatusRefreshTimer){ clearTimeout(growTaskStatusRefreshTimer); growTaskStatusRefreshTimer = null; }
-  if(!hasWebUIAccess() || document.hidden || !accounts.length) return;
-  growTaskStatusRefreshTimer = setTimeout(async () => {
-    growTaskStatusRefreshTimer = null;
-    if(!hasWebUIAccess() || document.hidden) return;
-    await loadAccountGrowTaskStatuses(accounts);
-    scheduleGrowTaskStatusRefresh();
-  }, 5 * 60 * 1000);
 }
 
 function renderAccountGrowTaskStatuses(card, tracked, error, cachedAt){
@@ -498,10 +479,10 @@ function renderAccountGrowTaskStatuses(card, tracked, error, cachedAt){
   const note = card.querySelector('[data-task-note]');
   if(note){
     note.textContent = cachedAt
-      ? '当前显示今日缓存（最后查询时间：' + cachedAt + '）；每 5 分钟自动刷新。'
+      ? '当前显示今日缓存（最后查询时间：' + cachedAt + '）；每 10 分钟自动刷新。'
       : (error
       ? '任务状态暂不可用：' + error
-      : (unknown ? '部分任务未返回状态；— 表示暂时无法确认。每 5 分钟自动刷新。' : '√ 已完成　× 未完成 · 每 5 分钟自动刷新'));
+      : (unknown ? '部分任务未返回状态；— 表示暂时无法确认。每 10 分钟自动刷新。' : '√ 已完成　× 未完成 · 每 10 分钟自动刷新'));
     note.classList.toggle('has-error', !!displayError);
   }
   const button = card.querySelector('[data-act="query-tasks"]');
@@ -2833,17 +2814,13 @@ function applyURLParams(){
 // 页面重新可见时立刻刷新一次，补上后台期间错过的更新
 document.addEventListener('visibilitychange', () => {
   if(!document.hidden && hasWebUIAccess()){
-    loadAccounts({refreshTaskStatuses: false});
+    loadAccounts();
     refreshLog();
     resumeRunningJobs();
-    scheduleGrowTaskStatusRefresh();
-  }else if(document.hidden && growTaskStatusRefreshTimer){
-    clearTimeout(growTaskStatusRefreshTimer);
-    growTaskStatusRefreshTimer = null;
   }
 });
 setInterval(() => {
-  if(hasWebUIAccess()) loadAccounts({refreshTaskStatuses: false});
+  if(hasWebUIAccess()) loadAccounts();
 }, 45000);
 // 日志自动刷新：5 秒一次，只刷新当前 tab
 setInterval(() => {

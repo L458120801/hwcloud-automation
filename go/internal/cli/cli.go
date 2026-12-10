@@ -887,9 +887,24 @@ func Main(args []string) int {
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
+		saveProbeStatus := func(alive bool, username, errMsg string) {
+			id := config.AccountID()
+			if id == "" {
+				return
+			}
+			store, err := account.NewStore()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[!] 更新账号在线状态失败: %v\n", err)
+				return
+			}
+			if err := store.MarkProbeStatus(id, alive, username, errMsg); err != nil {
+				fmt.Fprintf(os.Stderr, "[!] 更新账号在线状态失败: %v\n", err)
+			}
+		}
 		ensureSession()
 		result, err := task.KeepAlive(*headless, *minRemain)
 		if err != nil {
+			saveProbeStatus(false, "", err.Error())
 			return fail(err)
 		}
 		// 保活失败（会话确实失效）时，用账号里存的密码再登录一次。
@@ -911,6 +926,12 @@ func Main(args []string) int {
 				result.Message = result.Message + "；自动登录失败: " + msg
 			}
 		}
+		alive := result.After == "alive"
+		errMsg := result.Message
+		if alive {
+			errMsg = ""
+		}
+		saveProbeStatus(alive, result.Username, errMsg)
 		printJSON(result)
 		if result.After != "alive" {
 			return 3

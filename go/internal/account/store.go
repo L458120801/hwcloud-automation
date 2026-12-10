@@ -189,6 +189,38 @@ func (s *Store) Get(id string) (*Account, bool) {
 	return nil, false
 }
 
+// RefreshCheckStatus 从账号记录同步跨进程更新的探测状态。
+func (s *Store) RefreshCheckStatus(id string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var current *Account
+	for _, a := range s.list {
+		if a.ID == id {
+			current = a
+			break
+		}
+	}
+	if current == nil {
+		return Account{}, fmt.Errorf("账号不存在: %s", id)
+	}
+
+	data, err := os.ReadFile(filepath.Join(s.AccountDir(id), "account.json"))
+	if err != nil {
+		return Account{}, err
+	}
+	var persisted Account
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		return Account{}, err
+	}
+	current.Alive = persisted.Alive
+	current.Username = persisted.Username
+	current.RemainDays = persisted.RemainDays
+	current.LastCheck = persisted.LastCheck
+	current.LastError = persisted.LastError
+	return *current, nil
+}
+
 // Add 新增账号。
 func (s *Store) Add(phone, password string) (*Account, error) {
 	// 兜底清洗：即使调用方漏了，也别把带不可见字符的凭据存进来。
@@ -279,6 +311,32 @@ func (s *Store) Update(id string, fn func(*Account)) error {
 	return fmt.Errorf("账号不存在: %s", id)
 }
 
+// updateLatest 从最新的磁盘账号记录合并字段更新。
+func (s *Store) updateLatest(id string, fn func(*Account)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.list {
+		if a.ID == id {
+			data, err := os.ReadFile(filepath.Join(s.AccountDir(id), "account.json"))
+			if err != nil {
+				return err
+			}
+			var latest Account
+			if err := json.Unmarshal(data, &latest); err != nil {
+				return err
+			}
+			latest.ID = a.ID
+			fn(&latest)
+			if err := s.persistLocked(&latest); err != nil {
+				return err
+			}
+			*a = latest
+			return nil
+		}
+	}
+	return fmt.Errorf("账号不存在: %s", id)
+}
+
 // Remove 删除账号及其数据。
 func (s *Store) Remove(id string) error {
 	s.mu.Lock()
@@ -355,9 +413,28 @@ func (s *Store) Persist(id string) error {
 	return fmt.Errorf("账号不存在: %s", id)
 }
 
+// MarkProbeStatus 写入供 CLI 与面板共用的在线探测状态。
+func (s *Store) MarkProbeStatus(id string, alive bool, username, errMsg string) error {
+	return s.updateLatest(id, func(a *Account) {
+		a.Alive = alive
+		if username != "" {
+			a.Username = username
+		}
+		a.LastCheck = time.Now().Format("2006-01-02 15:04:05")
+		a.LastError = errMsg
+	})
+}
+
+// MarkProbeError 记录探测错误，但保留上次确认的在线状态和时间。
+func (s *Store) MarkProbeError(id, errMsg string) error {
+	return s.updateLatest(id, func(a *Account) {
+		a.LastError = errMsg
+	})
+}
+
 // MarkChecked 更新检查状态。
-func (s *Store) MarkChecked(id string, alive bool, username string, remainDays float64, errMsg string) {
-	_ = s.Update(id, func(a *Account) {
+func (s *Store) MarkChecked(id string, alive bool, username string, remainDays float64, errMsg string) error {
+	return s.updateLatest(id, func(a *Account) {
 		a.Alive = alive
 		if username != "" {
 			a.Username = username
